@@ -1,4 +1,4 @@
-- [ ] Fix werror in gometric when in reddit at least:
+- [x] Fix GoMetric currency lookup on Reddit (0.1.15):
 ```
 GoMetric: Currency API failed TypeError: NetworkError when attempting to fetch resource.
     fetch https://www.reddit.com/:41

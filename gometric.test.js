@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { walkDOM } from './gometric.user.js';
 import { JSDOM } from 'jsdom';
 
@@ -22,6 +22,20 @@ describe('GoMetric', () => {
         await walkDOM(div);
         return div.textContent;
     };
+
+    it('converts currency when the page CSP blocks fetch', async ({ onTestFinished }) => {
+        onTestFinished(() => vi.unstubAllGlobals());
+        // Start with an empty rate cache and skip the browser startup hook.
+        vi.resetModules();
+        vi.stubGlobal('document', undefined);
+        vi.stubGlobal('fetch', async () => { throw new TypeError('Blocked by connect-src'); });
+        vi.stubGlobal('GM_xmlhttpRequest', ({ onload }) => {
+            onload({ status: 200, responseText: JSON.stringify({ eur: { usd: 1.25 } }) });
+        });
+
+        const { transformText } = await import('./gometric.user.js');
+        expect(await transformText('$100')).toMatch(/^\$100 \[€80[.,]00\]$/);
+    });
 
     // Data-driven test cases
     const testCases = [

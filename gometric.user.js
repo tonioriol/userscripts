@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         GoMetric
 // @namespace    https://github.com/tonioriol/userscripts
-// @version      0.1.14
+// @version      0.1.15
 // @description  Automatically converts imperial units to metric units and currencies
 // @author       Toni Oriol
 // @match        *://*/*
 // @icon         data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22%23FF9800%22%3E%3Cpath d=%22M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z%22/%3E%3C/svg%3E
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      cdn.jsdelivr.net
 // @license      AGPL-3.0-or-later
 // @updateURL    https://github.com/tonioriol/userscripts/raw/refs/heads/main/gometric.user.js
 // @downloadURL  https://github.com/tonioriol/userscripts/raw/refs/heads/main/gometric.user.js
@@ -129,14 +130,37 @@
     .join('|');
   const currencyMultiplierRegex = new RegExp(`(${currencyMultiplierPattern})$`);
 
+  // Use the userscript manager where available: page CSP may block fetch to jsDelivr.
+  const requestRateData = async (url) => {
+    if (typeof GM_xmlhttpRequest !== "function") {
+      const response = await fetch(url);
+      return response.json();
+    }
+
+    const response = await new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        anonymous: true,
+        onload: resolve,
+        onerror: reject,
+        ontimeout: reject,
+        onabort: reject,
+      });
+    });
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Currency API returned HTTP ${response.status}`);
+    }
+    return JSON.parse(response.responseText);
+  };
+
   // Fetch exchange rates
   const fetchRates = async () => {
     if (exchangeRates) return exchangeRates;
 
     const url = `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/${HOME_CURRENCY.toLowerCase()}.json`;
     try {
-      const response = await fetch(url);
-      const data = await response.json();
+      const data = await requestRateData(url);
       exchangeRates = data[HOME_CURRENCY.toLowerCase()];
       return exchangeRates;
     } catch (error) {
