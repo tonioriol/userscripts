@@ -51,7 +51,7 @@ describe('GoMetric', () => {
         { input: '1,000 feet', expected: '[304.8 m]', category: 'Distance (thousands)' },
 
         // Area
-        { input: '1 acre', expected: '[4.05 km²]', category: 'Area' },
+        { input: '1 acre', expected: '[4046.86 m²]', category: 'Area' },
         { input: '100 sq ft', expected: '[9.29 m²]', category: 'Area' },
         { input: '100 sqft', expected: '[9.29 m²]', category: 'Area (no space)' },
         { input: '7,270 sqft', expected: '[675.4 m²]', category: 'Area (with comma)' },
@@ -61,6 +61,9 @@ describe('GoMetric', () => {
         { input: '1 fl oz', expected: '[2.84 cL]', category: 'Volume' },
         { input: '1 pint', expected: '[56.83 cL]', category: 'Volume' },
         { input: '1 gallon', expected: '[4.55 L]', category: 'Volume' },
+
+        { input: '1 fathom', expected: '[1.83 m]', category: 'Distance' },
+        { input: '20 C', expected: '[', negative: true, category: 'Celsius, not cups' },
 
         // Cooking
         { input: '1 cup', expected: '[23.66 cL]', category: 'Cooking' },
@@ -158,7 +161,7 @@ describe('GoMetric', () => {
 
         // HTML split patterns
         { input: '<b>1,370</b> <abbr>sqft</abbr>', expected: '[127.28 m²]', category: 'HTML (number and unit split)' },
-        { input: '<b>6.87</b> acres lot', expected: '[27.8 km²]', category: 'HTML (acres split)' },
+        { input: '<b>6.87</b> acres lot', expected: '[27801.9 m²]', category: 'HTML (acres split)' },
         { input: '<b>1,370 sqft</b>', expected: '[127.28 m²]', category: 'HTML (same element)' },
 
         // Edge cases

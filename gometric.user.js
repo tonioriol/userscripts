@@ -248,7 +248,7 @@
     {
       pattern: "(?:fathoms?|ftm)",
       unit: "m",
-      factor: 1.853184,
+      factor: 1.8288,
       scale: scales.withCenti,
     },
     {
@@ -271,8 +271,8 @@
     // Area
     {
       pattern: "acres?",
-      unit: "km²",
-      factor: 4.0468564224,
+      unit: "m²",
+      factor: 4046.8564224,
       scale: scales.none,
     },
     {
@@ -328,7 +328,7 @@
 
     // Cooking/Kitchen
     {
-      pattern: "(?:cups?|c\\b)",
+      pattern: "cups?",
       unit: "L",
       factor: 0.236588,
       scale: scales.withCenti,
