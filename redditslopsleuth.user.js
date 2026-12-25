@@ -1297,6 +1297,14 @@
     return runDeclarativeTextRules(TEXT_RULES, features);
   };
 
+  // IMPORTANT: keep feature magnitudes small.
+  // This prevents training from producing extremely large weights (which would saturate
+  // probabilities to ~0/~1 and create lots of false positives that thresholds cannot fix).
+  const scale01 = (v, max) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(n, 0, max) / max : 0;
+  };
+
   /**
    * v2 training/integration helpers.
    *
@@ -1307,21 +1315,6 @@
   const pickMlFeaturesFromText = (text) => {
     const rawOriginal = String(text ?? "");
     const f = buildTextFeatures({ rawOriginal, perUserHistory: null });
-
-    const capNum = (v, { min = -Infinity, max = Infinity } = {}) => {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return 0;
-      return clamp(n, min, max);
-    };
-
-    // IMPORTANT: keep feature magnitudes small.
-    // This prevents training from producing extremely large weights (which would saturate
-    // probabilities to ~0/~1 and create lots of false positives that thresholds cannot fix).
-    const scale01 = (v, max) => {
-      const n = capNum(v, { min: 0, max });
-      if (!Number.isFinite(n) || !Number.isFinite(max) || max <= 0) return 0;
-      return n / max;
-    };
 
     const englishStyleEnabled = Boolean(f.englishLike) && f.wordCount >= 20;
 
@@ -1516,6 +1509,11 @@
   // Raised: the previous 800 cap made long browsing sessions look like "data isn't increasing".
   const RSS_V2_TRAIN_PERSIST_MAX = 5000;
   const RSS_V2_TRAIN_PERSIST_DEDUPE_WINDOW = 250;
+  // History feature scales: listing page sizes (the most a count can reach) and a 30-day gap.
+  const HISTORY_OVERVIEW_LIMIT = 25;
+  const HISTORY_LISTING_LIMIT = 50;
+  const HISTORY_MAX_GAP_HOURS = 30 * 24;
+  const HISTORY_MAX_AVG_WORDS = 600;
   const RSS_V2_TRAIN_TEXT_MAX = 1200;
 
   const rssSigmoid = (z) => 1 / (1 + Math.exp(-z));
@@ -2077,6 +2075,7 @@
     const safeHeaderNumber = (headers, name) => {
       try {
         const v = headers?.get?.(name);
+        if (v == null || v === "") return null; // Number() would read a missing header as 0.
         const n = Number(v);
         return Number.isFinite(n) ? n : null;
       } catch {
@@ -2322,11 +2321,11 @@
       const overviewBurstiness01 = computeBurstiness01FromCreated(created);
 
       return {
-        histCount: total,
-        histUniqueSubs: subreddits.size,
-        histUniqueDomains: domains.size,
+        histCount: scale01(total, HISTORY_OVERVIEW_LIMIT),
+        histUniqueSubs: scale01(subreddits.size, HISTORY_OVERVIEW_LIMIT),
+        histUniqueDomains: scale01(domains.size, HISTORY_OVERVIEW_LIMIT),
         histLinkRatio: Number.isFinite(linkRatio) ? linkRatio : 0,
-        histAvgDeltaHours: Number.isFinite(avgDeltaHours) ? avgDeltaHours : 0,
+        histAvgDeltaHours: scale01(avgDeltaHours, HISTORY_MAX_GAP_HOURS),
         // Mix / cadence (language-agnostic)
         overviewKindCommentRatio,
         overviewKindPostRatio,
@@ -2399,13 +2398,11 @@
       })();
 
       return {
-        histCommentsCount: items.length,
-        histCommentsUniqueSubs: subreddits.size,
-        histCommentsAvgWords: Number.isFinite(bodyAvgWords) ? bodyAvgWords : 0,
-        histCommentsTemplateMaxRepeat: templateMaxRepeat,
-        histCommentsAvgDeltaHours: Number.isFinite(avgDeltaHours)
-          ? avgDeltaHours
-          : 0,
+        histCommentsCount: scale01(items.length, HISTORY_LISTING_LIMIT),
+        histCommentsUniqueSubs: scale01(subreddits.size, HISTORY_LISTING_LIMIT),
+        histCommentsAvgWords: scale01(bodyAvgWords, HISTORY_MAX_AVG_WORDS),
+        histCommentsTemplateMaxRepeat: scale01(templateMaxRepeat, HISTORY_LISTING_LIMIT),
+        histCommentsAvgDeltaHours: scale01(avgDeltaHours, HISTORY_MAX_GAP_HOURS),
         histCommentsBurstiness01,
       };
     };
@@ -2477,14 +2474,12 @@
       })();
 
       return {
-        histSubmittedCount: total,
-        histSubmittedUniqueSubs: subreddits.size,
-        histSubmittedUniqueDomains: domains.size,
+        histSubmittedCount: scale01(total, HISTORY_LISTING_LIMIT),
+        histSubmittedUniqueSubs: scale01(subreddits.size, HISTORY_LISTING_LIMIT),
+        histSubmittedUniqueDomains: scale01(domains.size, HISTORY_LISTING_LIMIT),
         histSubmittedLinkRatio: Number.isFinite(linkRatio) ? linkRatio : 0,
-        histSubmittedTitleTemplateMaxRepeat: titleTemplateMaxRepeat,
-        histSubmittedAvgDeltaHours: Number.isFinite(avgDeltaHours)
-          ? avgDeltaHours
-          : 0,
+        histSubmittedTitleTemplateMaxRepeat: scale01(titleTemplateMaxRepeat, HISTORY_LISTING_LIMIT),
+        histSubmittedAvgDeltaHours: scale01(avgDeltaHours, HISTORY_MAX_GAP_HOURS),
         histSubmittedBurstiness01,
       };
     };
@@ -2583,7 +2578,7 @@
       const u = normalizeUsername(username);
       if (!u) return null;
       const endpoint = "overview";
-      const url = `/user/${encodeURIComponent(u)}/overview.json?limit=25`;
+      const url = `/user/${encodeURIComponent(u)}/overview.json?limit=${HISTORY_OVERVIEW_LIMIT}`;
       return getUserListingJson(u, endpoint, url);
     };
 
@@ -2591,7 +2586,7 @@
       const u = normalizeUsername(username);
       if (!u) return null;
       const endpoint = "comments";
-      const url = `/user/${encodeURIComponent(u)}/comments.json?limit=50`;
+      const url = `/user/${encodeURIComponent(u)}/comments.json?limit=${HISTORY_LISTING_LIMIT}`;
       return getUserListingJson(u, endpoint, url);
     };
 
@@ -2599,7 +2594,7 @@
       const u = normalizeUsername(username);
       if (!u) return null;
       const endpoint = "submitted";
-      const url = `/user/${encodeURIComponent(u)}/submitted.json?limit=50`;
+      const url = `/user/${encodeURIComponent(u)}/submitted.json?limit=${HISTORY_LISTING_LIMIT}`;
       return getUserListingJson(u, endpoint, url);
     };
 
@@ -2616,7 +2611,8 @@
       const overview = await getUserOverviewJson(u);
       if (overview)
         Object.assign(out, computeOverviewHistoryFeatures(overview));
-      state.userHistoryLevel.set(u, Math.max(existingLevel, 1));
+      // Leave the level unset after a failure, so a later comment can retry.
+      if (overview) state.userHistoryLevel.set(u, Math.max(existingLevel, 1));
 
       // Optional extended endpoints.
       if (level >= 2 && state.v2Options.enableExtendedHistoryFetch) {
@@ -2626,10 +2622,7 @@
         const submitted = await getUserSubmittedJson(u);
         if (submitted)
           Object.assign(out, computeSubmittedHistoryFeatures(submitted));
-        state.userHistoryLevel.set(
-          u,
-          Math.max(state.userHistoryLevel.get(u) || 0, 2),
-        );
+        if (overview && comments && submitted) state.userHistoryLevel.set(u, 2);
       }
 
       // If we got nothing useful, don't cache.
@@ -4122,7 +4115,10 @@
       } else {
         // If cached already, include it.
         const cachedHist = state.userHistoryFeatures.get(username);
-        if (cachedHist) Object.assign(mlFeatures, cachedHist);
+        if (cachedHist) {
+          Object.assign(mlFeatures, cachedHist);
+          pAi = rssPredictAiProba(state.v2Model, mlFeatures);
+        }
       }
 
       const mlTop = rssTopContribs(state.v2Model, mlFeatures, 8);

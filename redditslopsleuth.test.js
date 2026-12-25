@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import { JSDOM } from "jsdom";
 
 import { createRedditSlopSleuth } from "./redditslopsleuth.user.js";
@@ -559,4 +559,72 @@ it('keeps training data when clear is cancelled', async () => {
   document.querySelector('[data-rss-v2-reset="train"]').click();
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(JSON.parse(window.localStorage.getItem(trainingKey)).records).toHaveLength(1);
+});
+
+const AI_TEXT = 'To address your question, let us break it down into a few key points. First, consider the primary constraint. Next, evaluate the trade-offs. In conclusion, the optimal approach depends on your goals.';
+const reply = (data, status = 200) => ({ ok: status === 200, status, headers: { get: () => null }, json: async () => ({ data }) });
+// 25 comments, one a day, in five subreddits
+const dailyHistory = { children: Array.from({ length: 25 }, (_, i) => ({
+  kind: 't1',
+  data: { created_utc: 1760000000 + i * 86400, subreddit: `sub${i % 5}`, body: `Comment number ${i} about something else` },
+})) };
+const historyEngine = (fetchFn, v2 = {}) => createRedditSlopSleuth({
+  win: window, doc: document, fetchFn,
+  options: { v2: { enableHistoryFetch: true, trainHistoryMode: 'force', historyDailyQuotaPerUser: 50, ...v2 } },
+});
+const addComment = (author, text, permalink = '') => {
+  const root = document.createElement('div');
+  root.innerHTML = `<div class="comment"><a class="author">${author}</a><div class="md">${text}</div>${permalink && `<a href="${permalink}">link</a>`}</div>`;
+  document.body.appendChild(root);
+  return root;
+};
+const entriesOf = tab => [...tab.__test._state.entries.values()];
+
+it('keeps history features within 0..1', async () => {
+  const tab = historyEngine(async url => reply(url.includes('/about.json') ? {} : dailyHistory), { enableExtendedHistoryFetch: true });
+  addComment('DailyUser', AI_TEXT);
+  vi.useFakeTimers();
+  onTestFinished(() => vi.useRealTimers());
+  const scan = tab.scanRoot(document);
+  await vi.runAllTimersAsync();
+  await scan;
+  const history = Object.entries(entriesOf(tab)[0].ml.features).filter(([key]) => /^(hist|overview)/.test(key));
+  expect(history.find(([key]) => key === 'histCommentsCount')[1]).toBeGreaterThan(0);
+  expect(history.filter(([, value]) => value < 0 || value > 1)).toEqual([]);
+});
+
+it('scores identical comments by one user equally', async () => {
+  const tab = historyEngine(async url => reply(url.includes('/about.json') ? {} : dailyHistory));
+  for (let i = 0; i < 2; i++) {
+    addComment('SameUser', AI_TEXT);
+    await tab.scanRoot(document);
+  }
+  const [first, second] = entriesOf(tab).map(entry => entry.ml.pAi);
+  expect(second).toBe(first);
+});
+
+it('backs off for every user when a 429 has no reset header', async () => {
+  const fetchFn = vi.fn(async () => reply(null, 429));
+  const tab = createRedditSlopSleuth({ win: window, doc: document, fetchFn });
+  await tab.__test.getUserProfile('FirstUser');
+  await tab.__test.getUserProfile('SecondUser');
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it('retries history after a failed overview expires', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => vi.useRealTimers());
+  let status = 500;
+  const tab = historyEngine(async url => url.includes('/about.json') ? reply({}) : reply(dailyHistory, status));
+  const scan = async () => {
+    addComment('RetryUser', AI_TEXT);
+    const done = tab.scanRoot(document);
+    await vi.runAllTimersAsync();
+    await done;
+  };
+  await scan();
+  status = 200;
+  vi.setSystemTime(Date.now() + 31 * 60 * 1000);
+  await scan();
+  expect(entriesOf(tab).at(-1).ml.features.histCount).toBeGreaterThan(0);
 });
