@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
+  configureLanguages,
+  generateUrlCandidates,
+  getBaseDomain,
+  fetchAndCheckLanguage,
   replaceLanguageCodes,
   injectPath,
   injectSubdomain,
@@ -8,6 +12,12 @@ import {
   tryRedirect,
   urlHasTargetLanguageHint
 } from './golocale.user.js'
+
+import { franc } from 'franc'
+import * as iso from 'iso-639-3'
+import { parse } from 'tldts'
+
+configureLanguages(franc, iso, parse)
 
 describe('GoLocale URL Strategies', () => {
 
@@ -52,9 +62,9 @@ describe('GoLocale URL Strategies', () => {
         .toBe('https://site.com/page?lang=ca')
     })
 
-    it('should replace language codes in hash fragments', () => {
+    it('preserves hash fragments', () => {
       expect(replaceLanguageCodes('https://site.com/page#section-es', 'ca'))
-        .toBe('https://site.com/page#section-ca')
+        .toBe('https://site.com/page#section-es')
     })
 
     it('should exclude file extensions correctly', () => {
@@ -229,4 +239,33 @@ describe('GoLocale URL Strategies', () => {
     })
   })
 
+})
+
+
+it.each(['as.com', 'my-site.com', 'es.co.uk', 'es.github.io'])('keeps the site %s in every candidate', host => {
+  const url = `https://${host}/es/page?token=en&lang=es#section-es`
+  expect(replaceLanguageCodes(url, 'ca')).toBe(`https://${host}/ca/page?token=en&lang=ca#section-es`)
+  for (const candidate of generateUrlCandidates(url)) {
+    expect([host, `ca.${host}`, `va.${host}`]).toContain(new URL(candidate).hostname)
+  }
+})
+
+it('separates Stop settings on unrelated UK domains', () => {
+  expect(getBaseDomain('bbc.co.uk')).not.toBe(getBaseDomain('itv.co.uk'))
+})
+
+it('does not confirm opaque candidates after a failed CORS read', async ({ onTestFinished }) => {
+  onTestFinished(() => vi.unstubAllGlobals())
+  vi.stubGlobal('fetch', async (_, options) => {
+    if (options?.mode === 'no-cors') return { type: 'opaque', status: 0 }
+    throw new TypeError('CORS')
+  })
+  expect((await fetchAndCheckLanguage('https://ca.example.org/')).isTarget).toBe(false)
+})
+
+it('checks untagged pages without page globals', ({ onTestFinished }) => {
+  onTestFinished(() => vi.unstubAllGlobals())
+  vi.stubGlobal('francDetect', undefined)
+  vi.stubGlobal('iso6393To1', undefined)
+  expect(isTargetLanguage('<html><body>No language</body></html>')).toBe(false)
 })

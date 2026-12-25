@@ -8,6 +8,7 @@
   },
   "devDependencies": {
     "jsdom": "^27.4.0",
+    "tldts": "7.0.19",
     "vitest": "^3.2.2"
   },
   "dependencies": {

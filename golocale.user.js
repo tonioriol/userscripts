@@ -31,15 +31,21 @@ const DETECTION_CONFIG = {
 
 
 // Utility functions
-const getBaseDomain = (hostname) => {
-  const parts = hostname.split('.');
-  if (parts.length >= 3 && parts[0].length >= 2 && parts[0].length <= 3) {
-    const possibleLangCode = parts[0].toLowerCase();
-    if (/^[a-z]{2,3}$/.test(possibleLangCode)) {
-      return parts.slice(1).join('.');
-    }
-  }
-  return hostname;
+let francDetect, iso6393To1, langMap, parseHost;
+const configureLanguages = (franc, iso, parse) => {
+  francDetect = franc;
+  iso6393To1 = iso.iso6393To1;
+  parseHost = parse;
+  langMap = new Map(iso.iso6393.flatMap(lang =>
+    [lang.iso6391, lang.iso6392B, lang.iso6392T].filter(Boolean).map(code => [code.toLowerCase(), lang])
+  ));
+};
+
+// Only strip a language label above a known registrable domain (including hosted sites).
+const getBaseDomain = hostname => {
+  const { subdomain, isIcann, isPrivate } = parseHost(hostname, { allowPrivateDomains: true });
+  const first = subdomain?.split('.')[0];
+  return (isIcann || isPrivate) && langMap.has(first) ? hostname.slice(first.length + 1) : hostname;
 };
 
 const getStorageKey = (domain, type) => `golocale_${type}_${getBaseDomain(domain)}`;
@@ -264,11 +270,11 @@ const fetchAndCheckLanguage = async (url) => {
   console.log("[GoLocale] Testing URL candidate:", url);
 
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, { redirect: "error" });
     console.log("[GoLocale] Response status:", response.status);
 
-    if (response.status >= 400) {
-      console.log("[GoLocale] URL failed with status >= 400");
+    if (!response.ok) {
+      console.log("[GoLocale] URL failed");
       return { isTarget: false, html: null };
     }
 
@@ -281,46 +287,27 @@ const fetchAndCheckLanguage = async (url) => {
   } catch (error) {
     console.error("[GoLocale] Error fetching URL:", url, error);
 
-    console.log("[GoLocale] Trying no-cors fallback");
-    try {
-      const noCorsResponse = await fetch(url, { mode: "no-cors" });
-      console.log("[GoLocale] No-cors response type:", noCorsResponse.type);
-      if (noCorsResponse.type === "opaque") {
-        console.log("[GoLocale] No-cors succeeded, assuming URL is valid (no HTML available)");
-        return { isTarget: true, html: null };
-      }
-    } catch (noCorsError) {
-      console.error("[GoLocale] No-cors fallback also failed:", noCorsError);
-    }
-
     return { isTarget: false, html: null };
   }
 };
 
 // URL generation strategies
 const replaceLanguageCodes = (url, targetLang) => {
-  const currentLangMap = typeof window !== 'undefined' ? window.langMap : global.langMap;
-  const target = currentLangMap.get(targetLang);
-
-  if (!target) {
-    console.log("[GoLocale] Language not in ISO map, using pattern replacement for:", targetLang);
-    return url.replace(/\/([a-z]{2,3})\//g, (match, langCode) => {
-      return currentLangMap.has(langCode.toLowerCase()) ? `/${targetLang}/` : match;
-    });
-  }
-
-  return url.replace(/(?<!\.)\b([a-z]{2,3})\b/gi, (match) => {
-    const found = currentLangMap.get(match.toLowerCase());
-    return found
-      ? found.iso6391 === match.toLowerCase()
-        ? target.iso6391 || match
-        : found.iso6392B === match.toLowerCase()
-        ? target.iso6392B || match
-        : found.iso6392T === match.toLowerCase()
-        ? target.iso6392T || match
-        : match
-      : match;
-  });
+  const target = langMap.get(targetLang);
+  const swap = value => {
+    const code = value.toLowerCase();
+    const lang = langMap.get(code);
+    if (!lang) return value;
+    if (!target) return targetLang;
+    const format = ['iso6391', 'iso6392B', 'iso6392T'].find(key => lang[key] === code);
+    return target[format] || value;
+  };
+  const u = new URL(replaceSubdomain(url, targetLang) || url);
+  u.pathname = u.pathname.split('/').map(swap).join('/');
+  // Leave unrelated query bytes (including signed values) and the fragment intact.
+  u.search = u.search.replace(/([?&])([^=&]+)=([^&]*)/g, (pair, sep, key, value) =>
+    DETECTION_CONFIG.urlParams.includes(key) ? `${sep}${key}=${swap(value)}` : pair);
+  return u.href;
 };
 
 const injectPath = (url, targetLang) => {
@@ -331,17 +318,10 @@ const injectPath = (url, targetLang) => {
 
 const replaceSubdomain = (url, targetLang) => {
   const u = new URL(url);
-  const hostParts = u.hostname.split(".");
-  const currentLangMap = typeof window !== 'undefined' ? window.langMap : global.langMap;
-
-  if (hostParts.length >= 2 && currentLangMap.has(hostParts[0].toLowerCase())) {
-    console.log("[GoLocale] Replacing subdomain language code:", hostParts[0], "with", targetLang);
-    hostParts[0] = targetLang;
-    u.hostname = hostParts.join(".");
-    return u.toString();
-  }
-
-  return null;
+  const base = getBaseDomain(u.hostname);
+  if (base === u.hostname) return null;
+  u.hostname = `${targetLang}.${base}`;
+  return u.href;
 };
 
 const injectSubdomain = (url, targetLang) => {
@@ -482,18 +462,12 @@ const tryRedirect = async () => {
 
   // Dynamic imports
   console.log("[GoLocale] Loading language detection libraries...");
-  const { franc: francDetect } = await import("https://cdn.jsdelivr.net/npm/franc@6.2.0/+esm");
-  const { iso6393: iso6393Data, iso6393To1 } = await import("https://cdn.jsdelivr.net/npm/iso-639-3@3.0.1/+esm");
-  console.log("[GoLocale] Libraries loaded successfully");
-
-  // Create language map for O(1) lookups
-  window.langMap = new Map(
-    iso6393Data.flatMap((lang) =>
-      [lang.iso6391, lang.iso6392B, lang.iso6392T]
-        .filter(Boolean)
-        .map((code) => [code.toLowerCase(), lang])
-    )
-  );
+  const [{ franc }, iso, { parse }] = await Promise.all([
+    import("https://cdn.jsdelivr.net/npm/franc@6.2.0/+esm"),
+    import("https://cdn.jsdelivr.net/npm/iso-639-3@3.0.1/+esm"),
+    import("https://cdn.jsdelivr.net/npm/tldts@7.0.19/dist/index.esm.min.js"),
+  ]);
+  configureLanguages(franc, iso, parse);
 
   const startRedirect = async () => {
     console.log("[GoLocale] Starting redirect process...");
@@ -517,6 +491,10 @@ const tryRedirect = async () => {
 // Export functions for testing using CommonJS
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    configureLanguages,
+    generateUrlCandidates,
+    getBaseDomain,
+    fetchAndCheckLanguage,
     replaceLanguageCodes,
     injectPath,
     injectSubdomain,
