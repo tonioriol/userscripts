@@ -538,3 +538,25 @@ it('does not resurrect session copies after clear and reset', async () => {
   expect(restored.v2Labels.records).toHaveLength(0);
   expect(restored.v2Model.bias).toBe(engine.__test._state.v2Model.bias);
 });
+
+it.each(['denied', 'missing'])('reports %s clipboard access for training exports', async mode => {
+  await engine.start();
+  document.querySelector('.rss-gear').click();
+  if (mode === 'denied') Object.defineProperty(window.navigator, 'clipboard', {
+    value: { writeText: async () => { throw new window.DOMException('Denied', 'NotAllowedError'); } },
+  });
+  window.alert = vi.fn();
+  document.querySelector('[data-rss-v2-export="train-jsonl-all"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(window.alert).toHaveBeenCalledWith(expect.stringMatching(/copy failed/i));
+});
+
+it('keeps training data when clear is cancelled', async () => {
+  await engine.start();
+  await engine.__test.v2RememberTrainRow({ text: 'keep' });
+  document.querySelector('.rss-gear').click();
+  window.confirm = () => false;
+  document.querySelector('[data-rss-v2-reset="train"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(JSON.parse(window.localStorage.getItem(trainingKey)).records).toHaveLength(1);
+});

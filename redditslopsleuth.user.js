@@ -1969,6 +1969,14 @@
       return true;
     };
 
+    const copyToClipboard = async (text, automatic = false) => {
+      try {
+        await win.navigator.clipboard.writeText(text);
+      } catch {
+        if (!automatic) win.alert("RSS: Copy failed. Check clipboard permissions and retry before clearing any data.");
+      }
+    };
+
     const v2ApplyUiTheme = () => {
       try {
         const root = doc?.documentElement;
@@ -3216,15 +3224,6 @@
           </div>
         `;
 
-        const copyToClipboard = async (text) => {
-          try {
-            await win?.navigator?.clipboard?.writeText?.(text);
-            return true;
-          } catch {
-            return false;
-          }
-        };
-
         v2Panel.querySelectorAll("[data-rss-v2-export]").forEach((btn) => {
           btn.addEventListener("click", async (e) => {
             e.preventDefault();
@@ -3361,6 +3360,7 @@
               return;
             }
             if (kind === "train") {
+              if (!win.confirm("Clear all RSS training rows? Verify your export first. This cannot be undone.")) return;
               if (!await withStorageLock(() => rssSaveTrainData(win, []))) {
                 win.alert("RSS: Could not clear training data.");
                 return;
@@ -3751,15 +3751,6 @@
         });
 
       // Label buttons.
-      const safeCopy = async (text) => {
-        try {
-          await win?.navigator?.clipboard?.writeText?.(text);
-          return true;
-        } catch {
-          return false;
-        }
-      };
-
       pop.querySelectorAll("[data-rss-label-item]").forEach((btn) => {
         btn.addEventListener("click", async (e) => {
           e.preventDefault();
@@ -3779,13 +3770,13 @@
           await refreshAllBadges();
 
           // Best-effort clipboard export of just this label.
-          await safeCopy(
+          await copyToClipboard(
             JSON.stringify({
               kind: "item",
               label,
               username: entry.username,
               entryId: entry.id,
-            }),
+            }), true,
           );
         });
       });
@@ -3800,8 +3791,8 @@
           // Recompute entries to reflect new user prior.
           await refreshAllBadges();
 
-          await safeCopy(
-            JSON.stringify({ kind: "user", label, username: entry.username }),
+          await copyToClipboard(
+            JSON.stringify({ kind: "user", label, username: entry.username }), true,
           );
         });
       });
@@ -3812,7 +3803,7 @@
           e.preventDefault();
           e.stopPropagation();
           const json = JSON.stringify(state.v2Labels, null, 2);
-          await safeCopy(json);
+          await copyToClipboard(json);
         });
 
       pop
