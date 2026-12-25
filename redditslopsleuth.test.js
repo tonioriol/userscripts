@@ -693,3 +693,64 @@ it('forgets comments that left the page', async () => {
   const { entries, badgeByUsername } = engine.__test._state;
   expect([entries.size, badgeByUsername.size]).toEqual([0, 0]);
 });
+
+const MARKUP = '<img src=x>';
+const imagesInOurUi = () => document.querySelectorAll('.rss-popover img, .rss-drawer img, .rss-tooltip img').length;
+const addLinkPost = (href, text) => {
+  const root = document.createElement('div');
+  root.className = 'thing link';
+  const a = document.createElement('a');
+  a.className = 'title';
+  a.href = href;
+  a.textContent = text;
+  root.appendChild(a);
+  document.body.appendChild(root);
+  return root;
+};
+
+it.each([
+  'https://example.com/u/SomeName',
+  '//example.com/user/SomeName',
+  'https://reddit.com.example.com/user/SomeName',
+  '/r/test/comments/1/how_to_use/u/SomeName',
+])('takes no username from a link post title pointing at %s', async href => {
+  await engine.start();
+  const root = addLinkPost(href, MARKUP);
+  await engine.scanRoot(document);
+  root.querySelector('[data-rss-badge]')?.click();
+  expect(imagesInOurUi()).toBe(0);
+  expect(entriesOf(engine)).toEqual([]);
+});
+
+it('takes the username from the path of a real user link', async () => {
+  addLinkPost('https://example.com/u/Elsewhere', 'a title');
+  addLinkPost('https://old.reddit.com/user/Real_Name-1/', MARKUP);
+  await engine.scanRoot(document);
+  expect(entriesOf(engine).map(e => e.username)).toEqual(['Real_Name-1']);
+});
+
+it('shows an author name containing markup as text everywhere', async () => {
+  await engine.start();
+  const root = addComment('', 'A short comment.');
+  root.querySelector('a.author').textContent = MARKUP;
+  await engine.scanRoot(document);
+  const badge = root.querySelector('[data-rss-badge]');
+  badge.click();
+  document.querySelector('.rss-gear').click();
+  badge.dispatchEvent(new window.MouseEvent('pointerenter'));
+  expect(imagesInOurUi()).toBe(0);
+  expect(document.querySelector('.rss-popover-title').textContent).toContain(MARKUP);
+  expect(document.querySelector('.rss-drawer').textContent).toContain(`u/${MARKUP}`);
+  const tooltip = document.createElement('template');
+  tooltip.innerHTML = badge.dataset.rssTooltip;
+  expect(tooltip.content.querySelector('img')).toBeNull();
+});
+
+it('shows weight names from a stored model as text', async () => {
+  window.localStorage.setItem(modelKey, JSON.stringify({ version: 1, kind: 'logreg-binary', weights: { [MARKUP]: 5 }, bias: 0 }));
+  const tab = newEngine();
+  await tab.start();
+  document.querySelector('.rss-gear').click();
+  expect(imagesInOurUi()).toBe(0);
+  expect(document.querySelector('.rss-drawer').textContent).toContain(MARKUP);
+});

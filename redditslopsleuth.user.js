@@ -114,6 +114,9 @@
     ],
   };
 
+  const AUTHOR_EL_SELECTOR =
+    'a.author, a[data-testid$="_author_link"], a[data-click-id="user"]';
+
   const uiCss = () => {
     // Small Tailwind-like utility subset + component styles. All classnames are prefixed `rss-`.
     return `
@@ -489,6 +492,18 @@
       return normalizeUsername(decodeURIComponent(m[1]));
     } catch {
       return normalizeUsername(m[1]);
+    }
+  };
+
+  // For links matched by address alone: only a Reddit profile URL names a user, and the
+  // name comes from its path, never from the link text.
+  const usernameFromUserLink = (el) => {
+    try {
+      const url = new URL(el.getAttribute("href"), "https://www.reddit.com/");
+      if (!/(^|\.)reddit\.com$/.test(url.hostname)) return "";
+      return url.pathname.match(/^\/(?:user|u)\/([\w-]+)\/?$/)?.[1] || "";
+    } catch {
+      return "";
     }
   };
 
@@ -3037,7 +3052,7 @@
           for (const e of entries) {
             const row = doc.createElement("div");
             row.className = "rss-row rss-hover-bg rss-cursor-pointer";
-            row.innerHTML = `<div class="rss-flex rss-justify-between rss-items-center"><div class="rss-font-semibold">${e.classification.emoji} u/${e.username}</div><div class="rss-text-sm rss-muted">Bot ${fmtThresholdProgress(e.scores.bot, HARD_CODED_THRESHOLDS.bot)} · AI ${fmtThresholdProgress(e.scores.ai, HARD_CODED_THRESHOLDS.ai)}</div></div>`;
+            row.innerHTML = `<div class="rss-flex rss-justify-between rss-items-center"><div class="rss-font-semibold">${e.classification.emoji} u/${escapeHtml(e.username)}</div><div class="rss-text-sm rss-muted">Bot ${fmtThresholdProgress(e.scores.bot, HARD_CODED_THRESHOLDS.bot)} · AI ${fmtThresholdProgress(e.scores.ai, HARD_CODED_THRESHOLDS.ai)}</div></div>`;
             row.addEventListener("click", () => {
               state.selectedEntryId = e.id;
               render();
@@ -3179,7 +3194,7 @@
             Debug logging: ${escapeHtml(debugLoggingLabel)}
           </div>
           <div class="rss-text-sm rss-muted" style="margin-top:6px">
-            Top weights: ${topWeights.map(([k, v]) => `${k}(${fmtScore(v, { signed: true, decimals: 2 })})`).join(" · ")}
+            Top weights: ${topWeights.map(([k, v]) => `${escapeHtml(k)}(${fmtScore(v, { signed: true, decimals: 2 })})`).join(" · ")}
           </div>
           <div class="rss-text-sm rss-muted" style="margin-top:6px">
             Eval: ${evalSummary}
@@ -3700,7 +3715,7 @@
 
       pop.innerHTML = `
         <div class="rss-popover-header">
-          <div class="rss-popover-title">${entry.classification.emoji} u/${entry.username}</div>
+          <div class="rss-popover-title">${entry.classification.emoji} u/${escapeHtml(entry.username)}</div>
           <button type="button" class="rss-popover-close" aria-label="Close">✕</button>
         </div>
         <div class="rss-text-sm rss-muted" style="margin-bottom:6px">Verdict: ${entry.classification.kind}</div>
@@ -4296,7 +4311,7 @@
         badge.setAttribute("data-rss-kind", entry.classification.kind);
 
         const hoverLines = [
-          `<div style="font-weight:700;margin-bottom:6px">${entry.classification.emoji} u/${entry.username}</div>`,
+          `<div style="font-weight:700;margin-bottom:6px">${entry.classification.emoji} u/${escapeHtml(entry.username)}</div>`,
           `<div style="margin-bottom:4px"><b>Verdict</b>: ${entry.classification.kind}</div>`,
           `<div><b>Bot</b>: ${fmtThresholdProgress(entry.scores.bot, HARD_CODED_THRESHOLDS.bot)} · <b>AI</b>: ${fmtThresholdProgress(entry.scores.ai, HARD_CODED_THRESHOLDS.ai)} · <b>Profile</b>: ${fmtScore(entry.scores.profile, { signed: true })}</div>`,
         ];
@@ -4380,6 +4395,8 @@
     };
 
     const extractUsernameFromAuthorEl = (authorEl) => {
+      // Only Reddit's own author elements are trusted to name the user in their text.
+      if (!authorEl.matches?.(AUTHOR_EL_SELECTOR)) return usernameFromUserLink(authorEl);
       const text = compactWs(safeText(authorEl));
       const fromText = normalizeUsername(text);
       if (fromText) return fromText;
@@ -4557,6 +4574,7 @@
           if (el.closest?.('[slot="content"]')) continue;
           // Avoid user links inside overflow menus.
           if (el.closest?.("shreddit-post-overflow-menu")) continue;
+          if (!extractUsernameFromAuthorEl(el)) continue;
           // Avoid avatar-only profile links (common in comments).
           const visibleText = compactWs(safeText(el));
           if (!visibleText && el.querySelector?.("img, faceplate-img, svg"))
@@ -4578,6 +4596,7 @@
             continue;
           if (el.closest?.('[slot="content"]')) continue;
           if (el.closest?.("shreddit-post-overflow-menu")) continue;
+          if (!extractUsernameFromAuthorEl(el)) continue;
           const visibleText = compactWs(safeText(el));
           if (!visibleText && el.querySelector?.("img, faceplate-img, svg"))
             continue;
@@ -4749,7 +4768,7 @@
               badgeEl.setAttribute("data-rss-kind", entry.classification.kind);
 
               badgeEl.dataset.rssTooltip = `
-                <div style="font-weight:700;margin-bottom:6px">${entry.classification.emoji} u/${entry.username}</div>
+                <div style="font-weight:700;margin-bottom:6px">${entry.classification.emoji} u/${escapeHtml(entry.username)}</div>
                 <div style="margin-bottom:4px"><b>Verdict</b>: ${entry.classification.kind}</div>
                 <div><b>Bot</b>: ${fmtThresholdProgress(entry.scores.bot, HARD_CODED_THRESHOLDS.bot)} · <b>AI</b>: ${fmtThresholdProgress(entry.scores.ai, HARD_CODED_THRESHOLDS.ai)} · <b>Profile</b>: ${fmtScore(entry.scores.profile, { signed: true })}</div>
               `;
