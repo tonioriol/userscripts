@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi, onTestFinished } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { walkDOM } from './gometric.user.js';
 import { JSDOM } from 'jsdom';
 
@@ -9,7 +9,16 @@ beforeEach(() => {
     document = dom.window.document;
     global.document = document;
     global.Node = dom.window.Node;
+    // Same eur payload as the manager response; no live exchange-rate dependency.
+    vi.stubGlobal('GM_xmlhttpRequest', ({ onload }) => onload({
+        status: 200,
+        responseText: JSON.stringify({ eur: {
+            usd: 1.25, dkk: 7.46, sek: 11, zar: 19, aud: 1.6, cad: 1.5, nzd: 1.7, chf: 0.95,
+        } }),
+    }));
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('GoMetric', () => {
     const NBSP = '\u00A0';
@@ -355,8 +364,7 @@ it.each([
     expect(div.textContent).toBe(expected);
 });
 
-const withRateRequest = async (onTestFinished, request) => {
-    onTestFinished(() => vi.unstubAllGlobals());
+const withRateRequest = async request => {
     vi.resetModules();
     vi.stubGlobal('document', undefined);
     vi.stubGlobal('GM_xmlhttpRequest', request);
@@ -374,9 +382,18 @@ it.each([
     ['en-US', '$4,000-7,000 USD', `$4,000-7,000 USD [${euro(3200)}-${euro(5600)}]`],
     ['en-US', 'Try 30 days', 'Try 30 days'],
 ])('parses %s prices without overlapping matches: %s', async (lang, input, expected) => {
-    const { transformText } = await withRateRequest(onTestFinished, ({ onload }) => onload({
+    const { transformText } = await withRateRequest(({ onload }) => onload({
         status: 200, responseText: JSON.stringify({ eur: { usd: 1.25, jpy: 100, cny: 5, try: 30 } }),
     }));
     document.documentElement.lang = lang;
     expect(await transformText(input)).toBe(expected);
+});
+
+it('requests rates once on failure and not for ordinary units', async () => {
+    const request = vi.fn(({ onerror }) => onerror(new Error('Unavailable')));
+    const { transformText } = await withRateRequest(request);
+    expect(await transformText('5 miles')).toBe('5 miles [8.05 km]');
+    const plainCalls = request.mock.calls.length;
+    for (let i = 0; i < 20; i++) expect(await transformText('$5')).toBe('$5');
+    expect([plainCalls, request.mock.calls.length]).toEqual([0, 1]);
 });

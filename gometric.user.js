@@ -20,7 +20,8 @@
   const HOME_CURRENCY = "EUR"; // Change to your preferred currency (USD, EUR, GBP, etc.)
   // ======================================
 
-  let exchangeRates = null;
+  let rateRequest;
+  const RATE_TIMEOUT_MS = 10000;
 
   // Unified currency configuration
   const currencyConfig = {
@@ -133,7 +134,7 @@
   // Use the userscript manager where available: page CSP may block fetch to jsDelivr.
   const requestRateData = async (url) => {
     if (typeof GM_xmlhttpRequest !== "function") {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: AbortSignal.timeout(RATE_TIMEOUT_MS) });
       return response.json();
     }
 
@@ -142,6 +143,7 @@
         method: "GET",
         url,
         anonymous: true,
+        timeout: RATE_TIMEOUT_MS,
         onload: resolve,
         onerror: reject,
         ontimeout: reject,
@@ -154,19 +156,14 @@
     return JSON.parse(response.responseText);
   };
 
-  // Fetch exchange rates
-  const fetchRates = async () => {
-    if (exchangeRates) return exchangeRates;
-
-    const url = `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/${HOME_CURRENCY.toLowerCase()}.json`;
-    try {
-      const data = await requestRateData(url);
-      exchangeRates = data[HOME_CURRENCY.toLowerCase()];
-      return exchangeRates;
-    } catch (error) {
+  // Share the pending request and its result, including failure, for this page.
+  const fetchRates = () => {
+    const home = HOME_CURRENCY.toLowerCase();
+    const url = `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/${home}.json`;
+    return rateRequest ??= requestRateData(url).then(data => data[home]).catch(error => {
       console.error("GoMetric: Currency API failed", error);
       return null;
-    }
+    });
   };
 
   // Get symbol for currency (uses unified config)
@@ -596,9 +593,6 @@
 
   // Transform currency
   const transformCurrency = async (text) => {
-    const rates = await fetchRates();
-    if (!rates) return text;
-
     // Combined pattern: any currency indicator (symbol or code)
     // - Symbols like "$", "€" can be attached to the number ("$500").
     // - Single-letter alphabetic symbols require whitespace ("R 500" not "R500").
@@ -621,6 +615,22 @@
     // Optional magnitude suffix comes from the unified currency config (k/M/B/T, bn/tn, etc.)
     // Bound a single price, including grouping, rather than backtracking over an entire list.
     const amountPattern = `[0-9](?:[0-9,.\u00A0\u202F ]{0,39}[0-9])?(?:${currencyMultiplierPattern})?(?![0-9]|[,.][0-9])`;
+
+    // Simple regex: (indicator)(amount) OR (amount)(indicator)
+    // Notes:
+    // - Require a non-word boundary before indicator to avoid matching inside words
+    // - Require indicator not to be followed by a word char to avoid cases like "3.2 Reasoner"
+    // Groups:
+    // - indicator-first: 1=prefix, 2=indicator, 3=amount
+    // - amount-first: 4=amount, 5=indicator
+    const regex = new RegExp(
+      `(^|[^\\w])(${currencyIndicatorPattern})\\s*(${amountPattern})|(${amountPattern})\\s*(${currencyIndicatorPattern})(?!\\w)`,
+      'gi'
+    );
+    if (!regex.test(text)) return text;
+    regex.lastIndex = 0;
+    const rates = await fetchRates();
+    if (!rates) return text;
 
     // Range separators (hyphen, en dash, em dash, or "to")
     const rangeSepPattern = `(?:-|–|—|to)`;
@@ -743,17 +753,6 @@
       }
     }
 
-    // Simple regex: (indicator)(amount) OR (amount)(indicator)
-    // Notes:
-    // - Require a non-word boundary before indicator to avoid matching inside words
-    // - Require indicator not to be followed by a word char to avoid cases like "3.2 Reasoner"
-    // Groups:
-    // - indicator-first: 1=prefix, 2=indicator, 3=amount
-    // - amount-first: 4=amount, 5=indicator
-    const regex = new RegExp(
-      `(^|[^\\w])(${currencyIndicatorPattern})\\s*(${amountPattern})|(${amountPattern})\\s*(${currencyIndicatorPattern})(?!\\w)`,
-      'gi'
-    );
     const matches = [];
     let match;
 
@@ -1023,9 +1022,6 @@
 
   // Initialize the script when page is fully loaded
   if (typeof document !== "undefined") {
-    // Fetch rates on load
-    fetchRates();
-
     // Run initial conversions after page fully loads
     const runInitialConversions = () => {
       if (document.body) {
