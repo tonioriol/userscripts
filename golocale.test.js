@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
+  scheduleNotification,
   configureLanguages,
   generateUrlCandidates,
   getBaseDomain,
@@ -13,6 +14,7 @@ import {
   urlHasTargetLanguageHint
 } from './golocale.user.js'
 
+import { JSDOM } from 'jsdom'
 import { franc } from 'franc'
 import * as iso from 'iso-639-3'
 import { parse } from 'tldts'
@@ -194,6 +196,8 @@ describe('GoLocale URL Strategies', () => {
       originalGlobals.sessionStorage = global.sessionStorage
 
       global.document = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
         referrer: '',
         documentElement: {
           outerHTML: '<html lang="es"><body>Contenido en español</body></html>'
@@ -260,7 +264,7 @@ it('does not confirm opaque candidates after a failed CORS read', async ({ onTes
     if (options?.mode === 'no-cors') return { type: 'opaque', status: 0 }
     throw new TypeError('CORS')
   })
-  expect((await fetchAndCheckLanguage('https://ca.example.org/')).isTarget).toBe(false)
+  expect(await fetchAndCheckLanguage('https://ca.example.org/')).toBe(false)
 })
 
 it('checks untagged pages without page globals', ({ onTestFinished }) => {
@@ -268,4 +272,49 @@ it('checks untagged pages without page globals', ({ onTestFinished }) => {
   vi.stubGlobal('francDetect', undefined)
   vi.stubGlobal('iso6393To1', undefined)
   expect(isTargetLanguage('<html><body>No language</body></html>')).toBe(false)
+})
+
+
+describe('document navigation', () => {
+  const url = 'https://es.example.org/page'
+  let page
+  beforeEach(() => {
+    page = new JSDOM('<html lang="es"><body><input></body></html>', { url }).window
+    for (const key of ['document', 'History', 'history', 'sessionStorage']) vi.stubGlobal(key, page[key])
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('location', new URL(url))
+    vi.stubGlobal('GM', { getValue: async () => false, setValue: vi.fn() })
+    vi.stubGlobal('fetch', async () => new Response('<html lang="ca"></html>'))
+  })
+  afterEach(() => {
+    page.close()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+  it('navigates to a confirmed translation on another origin', async () => {
+    await tryRedirect()
+    expect(location.href).toBe('https://ca.example.org/page')
+  })
+  it('preserves form input made during a translation check', async () => {
+    const original = 'https://es.example.org/es/page'
+    location.href = original
+    vi.stubGlobal('fetch', async target => {
+      if (new URL(target).origin !== location.origin) return new Response('', { status: 404 })
+      const field = document.querySelector('input')
+      field.value = 'unsaved'
+      field.dispatchEvent(new page.Event('input', { bubbles: true }))
+      return new Response('<html lang="ca"></html>')
+    })
+    await tryRedirect()
+    expect(document.querySelector('input')?.value).toBe('unsaved')
+    expect(location.href).toBe(original)
+    expect(GM.setValue).not.toHaveBeenCalled()
+  })
+  it('shows the Stop action even if load already fired', async () => {
+    if (document.readyState !== 'complete') await new Promise(resolve => page.addEventListener('load', resolve))
+    vi.useFakeTimers()
+    GM.getValue = async () => location.href
+    await scheduleNotification()
+    expect(document.querySelector('.golocale-action-btn')?.textContent.trim()).toBe('Stop')
+  })
 })

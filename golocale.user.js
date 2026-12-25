@@ -161,39 +161,6 @@ const shouldSkipRedirect = (currentUrl, referrer = "") => {
   return false;
 };
 
-// Redirect using pushState + document.write:
-// 1. pushState(target) → changes URL to /ca/, creating entry with /es/ underneath
-// 2. document.open/write/close(html) → replaces page content with fetched HTML
-// NO navigation occurs at all, so history is never modified beyond the pushState.
-// Back from /ca/ will land on /es/ because pushState preserved it.
-const pushStateAndWrite = (targetUrl, html) => {
-  // Use native pushState to bypass SPA framework patches
-  const nativePush = typeof History !== "undefined"
-    ? History.prototype.pushState
-    : null;
-
-  if (!nativePush) {
-    console.log("[GoLocale] History API unavailable, falling back to location.href");
-    location.href = targetUrl;
-    return;
-  }
-
-  console.log("[GoLocale] pushState to:", targetUrl, "(history.length before:", history.length + ")");
-
-  // pushState changes the URL without navigating. /es/ entry stays underneath.
-  nativePush.call(history, null, "", targetUrl);
-
-  console.log("[GoLocale] pushState done (history.length after:", history.length + ")");
-  console.log("[GoLocale] Writing fetched HTML into document (", html.length, "bytes)");
-
-  // document.open/write/close replaces the page content without any navigation.
-  // This does NOT create or modify history entries.
-  // The browser will parse the HTML, execute scripts, load resources, etc.
-  document.open();
-  document.write(html);
-  document.close();
-};
-
 const notify = (message, buttonText, callback) => {
   document.getElementById('golocale-notify')?.remove();
 
@@ -265,7 +232,6 @@ const isTargetLanguage = (html) => {
   return false;
 };
 
-// Returns { isTarget, html } so we can reuse the fetched HTML for document.write
 const fetchAndCheckLanguage = async (url) => {
   console.log("[GoLocale] Testing URL candidate:", url);
 
@@ -275,7 +241,7 @@ const fetchAndCheckLanguage = async (url) => {
 
     if (!response.ok) {
       console.log("[GoLocale] URL failed");
-      return { isTarget: false, html: null };
+      return false;
     }
 
     const html = await response.text();
@@ -283,11 +249,11 @@ const fetchAndCheckLanguage = async (url) => {
 
     const result = isTargetLanguage(html);
     console.log("[GoLocale] URL candidate result:", result);
-    return { isTarget: result, html: result ? html : null };
+    return result;
   } catch (error) {
     console.error("[GoLocale] Error fetching URL:", url, error);
 
-    return { isTarget: false, html: null };
+    return false;
   }
 };
 
@@ -363,7 +329,7 @@ const generateUrlCandidates = (url) => {
 };
 
 const handleNotification = async () => {
-  if (await GM.getValue("notify", false)) {
+  if (await GM.getValue("notify", false) === location.href) {
     await GM.setValue("notify", false);
 
     notify("GoLocale Redirected", "Stop", async () => {
@@ -373,7 +339,32 @@ const handleNotification = async () => {
   }
 };
 
-const tryRedirect = async () => {
+const scheduleNotification = () => {
+  if (document.readyState === "complete") return handleNotification();
+  window.addEventListener("load", handleNotification, { once: true });
+};
+
+// Register before fetching the detection libraries: the page may already be interactive.
+const watchPage = () => {
+  const url = location.href;
+  let edited = false;
+  const onInput = () => { edited = true; };
+  document.addEventListener("input", onInput, true);
+  return {
+    changed: () => edited || location.href !== url,
+    stop: () => document.removeEventListener("input", onInput, true),
+  };
+};
+
+const tryRedirect = async (page = watchPage()) => {
+  try {
+    await checkCandidates(page);
+  } finally {
+    page.stop();
+  }
+};
+
+const checkCandidates = async page => {
   const url = location.href;
   console.log("[GoLocale] Starting redirect attempt for:", url);
   console.log("[GoLocale] document.referrer:", document.referrer);
@@ -426,26 +417,17 @@ const tryRedirect = async () => {
     const candidate = filteredCandidates[i];
     console.log(`[GoLocale] Testing candidate ${i + 1}/${filteredCandidates.length}:`, candidate);
 
-    const { isTarget, html } = await fetchAndCheckLanguage(candidate);
-    if (isTarget) {
-      console.log("[GoLocale] Found working candidate:", candidate);
-
-      // Mark the current URL so we can detect back navigation later
-      markUrlAsRedirected(url, candidate);
-
-      await GM.setValue("notify", true);
-
-      if (html) {
-        // Best path: pushState changes URL + document.write replaces content.
-        // Zero navigation = history is never modified beyond the pushState.
-        pushStateAndWrite(candidate, html);
-      } else {
-        // Fallback: no HTML available (no-cors), use regular navigation
-        console.log("[GoLocale] No HTML available, falling back to location.href");
-        location.href = candidate;
-      }
+    if (page.changed()) return;
+    if (!await fetchAndCheckLanguage(candidate)) continue;
+    if (page.changed()) return;
+    await GM.setValue("notify", candidate);
+    if (page.changed()) {
+      await GM.setValue("notify", false);
       return;
     }
+    markUrlAsRedirected(url, candidate);
+    location.href = candidate;
+    return;
   }
 
   console.log("[GoLocale] No suitable candidates found, staying on current page");
@@ -460,6 +442,7 @@ const tryRedirect = async () => {
     return;
   }
 
+  const page = watchPage();
   // Dynamic imports
   console.log("[GoLocale] Loading language detection libraries...");
   const [{ franc }, iso, { parse }] = await Promise.all([
@@ -471,7 +454,7 @@ const tryRedirect = async () => {
 
   const startRedirect = async () => {
     console.log("[GoLocale] Starting redirect process...");
-    await tryRedirect();
+    await tryRedirect(page);
     console.log("[GoLocale] Redirect process completed");
   };
 
@@ -483,14 +466,13 @@ const tryRedirect = async () => {
     startRedirect();
   }
 
-  window.addEventListener("load", async () => {
-    await handleNotification();
-  });
+  scheduleNotification();
 })();
 
 // Export functions for testing using CommonJS
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    scheduleNotification,
     configureLanguages,
     generateUrlCandidates,
     getBaseDomain,
