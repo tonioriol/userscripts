@@ -61,8 +61,8 @@
     multipliers: {
       k: 1e3, K: 1e3,
       M: 1e6, m: 1e6,
-      B: 1e9, bn: 1e9, Bn: 1e9,
-      T: 1e12, tn: 1e12, Tn: 1e12,
+      b: 1e9, B: 1e9, bn: 1e9, Bn: 1e9,
+      t: 1e12, T: 1e12, tn: 1e12, Tn: 1e12,
     },
   };
 
@@ -558,8 +558,16 @@
     const digitsAfter = lastSep >= 0 ? numStr.length - lastSep - 1 : 0;
     const sepCount = (numStr.match(/[.,]/g) || []).length;
 
-    // Decimal detection: single sep with ≠3 digits after, OR any sep with 2 digits after (cents)
-    const isDecimal = lastSep >= 0 && (sepCount === 1 ? digitsAfter !== 3 : digitsAfter === 2);
+    // A single separator before three digits is ambiguous. Use the document
+    // locale when known, retaining the grouping convention on untagged pages.
+    let isDecimal = lastSep >= 0 && (sepCount === 1 ? digitsAfter !== 3 : digitsAfter === 2);
+    const lang = globalThis.document?.documentElement?.lang;
+    if (lang && sepCount === 1 && digitsAfter === 3) {
+      try {
+        isDecimal = new Intl.NumberFormat(lang).formatToParts(1.1)
+          .some(part => part.type === 'decimal' && part.value === numStr[lastSep]);
+      } catch { /* Invalid page language: keep grouping. */ }
+    }
 
     // Normalize to parseFloat format: remove thousands seps, convert decimal sep to dot
     if (isDecimal && lastComma > lastDot) {
@@ -581,6 +589,8 @@
     const aliasCode = indicatorAliasToCode[normalizeIndicator(raw)];
     if (aliasCode) return aliasCode;
 
+    if (raw === '¥' && /^ja(-|$)/i.test(globalThis.document?.documentElement?.lang)) return 'JPY';
+    if (raw.toUpperCase() === 'TRY' && raw !== 'TRY') return undefined;
     return symbolToCode[raw] || raw.toUpperCase();
   };
 
@@ -609,7 +619,8 @@
     // Amount pattern: digits with optional separators (comma, dot, or spaces for thousands)
     // Note: thousands grouping in many locales uses NBSP (\u00A0) or NNBSP (\u202F), so allow those too.
     // Optional magnitude suffix comes from the unified currency config (k/M/B/T, bn/tn, etc.)
-    const amountPattern = `[0-9][0-9,.\u00A0\u202F ]*[0-9](?:${currencyMultiplierPattern})?|[0-9](?:${currencyMultiplierPattern})?`;
+    // Bound a single price, including grouping, rather than backtracking over an entire list.
+    const amountPattern = `[0-9](?:[0-9,.\u00A0\u202F ]{0,39}[0-9])?(?:${currencyMultiplierPattern})?(?![0-9]|[,.][0-9])`;
 
     // Range separators (hyphen, en dash, em dash, or "to")
     const rangeSepPattern = `(?:-|–|—|to)`;
@@ -619,7 +630,7 @@
     const currencyRangeRegexes = [
       // indicator-first range: $4,000-7,000
       new RegExp(
-        `(^|[^\\w])(${currencyIndicatorPattern})\\s*(${amountPattern})\\s*(${rangeSepPattern})\\s*(${amountPattern})(?!\\w)`,
+        `(^|[^\\w])(${currencyIndicatorPattern})\\s*(${amountPattern})\\s*(${rangeSepPattern})\\s*(${amountPattern})(?:\\s+(${codesPattern}))?(?!\\w)`,
         'gi'
       ),
       // amount-first range: 4,000-7,000 USD
@@ -643,6 +654,9 @@
         const afterMatch = text.slice(m.index + m[0].length, m.index + m[0].length + 2);
         if (afterMatch === ' [') continue;
 
+        // A price with both a symbol and a trailing code matches both forms.
+        if (rangeMatches.some(r => m.index < r.index + r.original.length && m.index + m[0].length > r.index)) continue;
+
         // Branch by regex shape
         if (rx === currencyRangeRegexes[0]) {
           // ($)(a)-(b)
@@ -650,7 +664,7 @@
             kind: 'range',
             original: m[0],
             index: m.index,
-            indicator: m[2],
+            indicator: m[6] || m[2],
             amount1Str: m[3],
             sep: m[4],
             amount2Str: m[5],

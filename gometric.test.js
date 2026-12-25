@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, onTestFinished } from 'vitest';
 import { walkDOM } from './gometric.user.js';
 import { JSDOM } from 'jsdom';
 
@@ -353,4 +353,30 @@ it.each([
     div.innerHTML = html;
     await walkDOM(div);
     expect(div.textContent).toBe(expected);
+});
+
+const withRateRequest = async (onTestFinished, request) => {
+    onTestFinished(() => vi.unstubAllGlobals());
+    vi.resetModules();
+    vi.stubGlobal('document', undefined);
+    vi.stubGlobal('GM_xmlhttpRequest', request);
+    const script = await import('./gometric.user.js');
+    vi.stubGlobal('document', document);
+    return script;
+};
+
+const euro = n => '€' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+it.each([
+    ['ja-JP', '¥1000', `¥1000 [${euro(10)}]`],
+    ['en-US', '$500b', `$500b [${euro(400e9)}]`],
+    ['en-US', '$3.499', `$3.499 [${euro(3.499 / 1.25)}]`],
+    ['en-US', '$4,000-7,000 USD', `$4,000-7,000 USD [${euro(3200)}-${euro(5600)}]`],
+    ['en-US', 'Try 30 days', 'Try 30 days'],
+])('parses %s prices without overlapping matches: %s', async (lang, input, expected) => {
+    const { transformText } = await withRateRequest(onTestFinished, ({ onload }) => onload({
+        status: 200, responseText: JSON.stringify({ eur: { usd: 1.25, jpy: 100, cny: 5, try: 30 } }),
+    }));
+    document.documentElement.lang = lang;
+    expect(await transformText(input)).toBe(expected);
 });
