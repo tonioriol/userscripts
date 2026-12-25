@@ -52,42 +52,36 @@ const findColumnIndex = (headers, preferred, fallbacks = []) => {
   return -1;
 };
 
-const parseCsvLine = (line) => {
-  // Minimal CSV parser: supports commas + quoted fields with escaped quotes.
-  const out = [];
+const parseCsv = (raw) => {
+  // Minimal CSV parser: commas, and quoted fields with escaped quotes and newlines.
+  const rows = [];
+  let row = [];
   let cur = "";
   let inQuotes = false;
+  const endRow = () => {
+    row.push(cur);
+    if (row.some((c) => c.trim())) rows.push(row);
+    row = [];
+    cur = "";
+  };
 
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
     if (inQuotes) {
-      if (ch === '"') {
-        const next = line[i + 1];
-        if (next === '"') {
-          cur += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cur += ch;
-      }
-      continue;
-    }
-
-    if (ch === ',') {
-      out.push(cur);
+      if (ch !== '"') cur += ch;
+      else if (raw[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else inQuotes = false;
+    } else if (ch === '"' && !cur) inQuotes = true;
+    else if (ch === ",") {
+      row.push(cur);
       cur = "";
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = true;
-      continue;
-    }
-    cur += ch;
+    } else if (ch === "\n") endRow();
+    else if (ch !== "\r") cur += ch;
   }
-  out.push(cur);
-  return out;
+  endRow();
+  return rows;
 };
 
 const { in: inPath, out: outPath, textCol, labelCol, limit } = parseArgs(process.argv.slice(2));
@@ -100,14 +94,14 @@ if (!inPath || !outPath) {
 }
 
 const raw = fs.readFileSync(inPath, "utf8");
-const lines = raw.split(/\r?\n/).filter((l) => l.trim().length);
-if (!lines.length) {
+const [headerRow, ...rows] = parseCsv(raw);
+if (!headerRow) {
   // eslint-disable-next-line no-console
   console.error("Empty CSV");
   process.exit(2);
 }
 
-const headers = parseCsvLine(lines[0]).map((h) => String(h || "").trim());
+const headers = headerRow.map((h) => String(h || "").trim());
 const idxText = findColumnIndex(headers, textCol, ["data", "Text"]);
 // GRiD variants use either `Label` or `Labels`.
 const idxLabel = findColumnIndex(headers, labelCol, ["Labels", "labels"]);
@@ -124,11 +118,10 @@ const out = [];
 let nHuman = 0;
 let nAi = 0;
 
-for (const line of lines.slice(1)) {
-  const cols = parseCsvLine(line);
+for (const cols of rows) {
   const text = String(cols[idxText] ?? "").trim();
   const labelRaw = String(cols[idxLabel] ?? "").trim();
-  if (!text) continue;
+  if (!text || !labelRaw) continue; // Number("") is 0, which means human.
 
   const y = Number(labelRaw);
   const label = y === 1 ? "ai" : y === 0 ? "human" : null;

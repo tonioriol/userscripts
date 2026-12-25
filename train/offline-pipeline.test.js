@@ -88,4 +88,19 @@ describe("train offline pipeline", () => {
     expect(nextSrc).toMatch(/"wordCount"\s*:\s*0\.123/);
     expect(nextSrc).toMatch(/"bias"\s*:\s*-0\.456/);
   });
+
+  it("converts multi-line GRiD cells and skips rows without a label", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rss-grid-"));
+    const input = path.join(dir, "grid.csv");
+    const output = path.join(dir, "grid.jsonl");
+    fs.writeFileSync(input, 'Data,Label\r\n"First line, quoted ""word""\nSecond line",1\r\n5" pipe,0\r\nNo label,\r\n');
+
+    const res = spawnSync(process.execPath, ["train/convert-grid-csv-to-raw-jsonl.js", "--in", input, "--out", output]);
+
+    expect(res.status).toBe(0);
+    expect(fs.readFileSync(output, "utf8").trim().split("\n").map((l) => JSON.parse(l))).toEqual([
+      { label: "ai", text: 'First line, quoted "word"\nSecond line' },
+      { label: "human", text: '5" pipe' },
+    ]);
+  });
 });
