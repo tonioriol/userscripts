@@ -45,15 +45,15 @@
     // Create and inject the subscribe button
     const addSubscribeButton = () => {
         const info = getCommunityInfo();
-        if (!info) return;
+        const existing = document.getElementById('lemmy-cross-subscribe-btn');
 
-        const { communityName, communityInstance, currentInstance } = info;
+        // No button outside communities or on our home instance
+        if (!info || info.currentInstance === HOME_INSTANCE) {
+            existing?.remove();
+            return;
+        }
 
-        // Don't add button if we're already on our home instance
-        if (currentInstance === HOME_INSTANCE) return;
-
-        // Check if button already exists
-        if (document.getElementById('lemmy-cross-subscribe-btn')) return;
+        if (existing) return;
 
         // Create the button
         const button = document.createElement('button');
@@ -88,6 +88,10 @@
 
         // Click handler
         button.onclick = () => {
+            // Read the page now: in-page navigation keeps this button.
+            const info = getCommunityInfo();
+            if (!info) return;
+            const { communityName, communityInstance } = info;
             const targetUrl = `https://${HOME_INSTANCE}/c/${communityName}@${communityInstance}`;
             window.open(targetUrl, '_blank');
         };
