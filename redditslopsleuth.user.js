@@ -1508,7 +1508,6 @@
   const RSS_V2_TRAIN_DATA_STORAGE_KEY = "rss:v2:train-data";
   // Raised: the previous 800 cap made long browsing sessions look like "data isn't increasing".
   const RSS_V2_TRAIN_PERSIST_MAX = 5000;
-  const RSS_V2_TRAIN_PERSIST_DEDUPE_WINDOW = 250;
   // History feature scales: listing page sizes (the most a count can reach) and a 30-day gap.
   const HISTORY_OVERVIEW_LIMIT = 25;
   const HISTORY_LISTING_LIMIT = 50;
@@ -1697,11 +1696,11 @@
   };
 
   const rssTrainRowSig = (row) => {
-    const url = String(row?.url || "");
     const username = String(row?.username || "");
-    const entryId = String(row?.entryId || row?.context?.permalink || "");
-    const text = compactWs(String(row?.text || "")).slice(0, 160);
-    return `${url}|${username}|${entryId}|${text}`;
+    // entryId is only a per-page counter, so it cannot identify a row after a reload.
+    const source = String(row?.context?.permalink || row?.url || "");
+    const text = compactWs(String(row?.text || ""));
+    return `${source}|${username}|${text}`;
   };
 
   const rssCompactNumberMap = (raw) => {
@@ -2047,7 +2046,7 @@
       const saved = state.v2TrainPersisted;
       const persistRow = rssMakeTrainPersistRow(row);
       const sig = rssTrainRowSig(persistRow);
-      if (saved.slice(-RSS_V2_TRAIN_PERSIST_DEDUPE_WINDOW).some(r => rssTrainRowSig(r) === sig)) {
+      if (saved.some(r => r?.username === persistRow.username && rssTrainRowSig(r) === sig)) {
         state.v2Debug.train.deduped += 1;
         return;
       }
@@ -3297,7 +3296,13 @@
                 !Array.isArray(parsed.records)
               )
                 return;
-              if (!await withStorageLock(() => saveLabels(parsed))) return;
+              // Add to the existing labels: replacing them could not be undone.
+              if (!await withStorageLock(() => {
+                reloadLearning();
+                const byContent = new Map([...state.v2Labels.records, ...parsed.records]
+                  .map(rec => [JSON.stringify(rec), rec]));
+                return saveLabels({ ...state.v2Labels, records: [...byContent.values()] });
+              })) return;
               await refreshAllBadges();
               state.ui?.render?.();
               return;

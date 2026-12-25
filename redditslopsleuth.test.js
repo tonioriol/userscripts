@@ -628,3 +628,41 @@ it('retries history after a failed overview expires', async () => {
   await scan();
   expect(entriesOf(tab).at(-1).ml.features.histCount).toBeGreaterThan(0);
 });
+
+it('stores a comment once across page loads', async () => {
+  const row = { username: 'Reader', text: 'Same comment', context: { permalink: '/r/a/comments/1/x/2' } };
+  await engine.__test.v2RememberTrainRow({ ...row, entryId: 'rss-1' });
+  for (let i = 0; i < 300; i++) await engine.__test.v2RememberTrainRow({ username: 'Reader', text: `Other ${i}` });
+  await newEngine().__test.v2RememberTrainRow({ ...row, entryId: 'rss-9' });
+  const { records } = JSON.parse(window.localStorage.getItem(trainingKey));
+  expect(records.filter(r => r.text === 'Same comment')).toHaveLength(1);
+});
+
+it('keeps existing labels when importing', async () => {
+  const kept = { kind: 'user', label: 'ai', username: 'Kept', ts: 1 };
+  const added = { kind: 'user', label: 'human', username: 'Added', ts: 2 };
+  window.localStorage.setItem(labelsKey, JSON.stringify({ version: 1, records: [kept] }));
+  const tab = newEngine();
+  await tab.start();
+  document.querySelector('.rss-gear').click();
+  window.prompt = () => JSON.stringify({ version: 1, records: [added, added] });
+  document.querySelector('[data-rss-v2-import="labels"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(JSON.parse(window.localStorage.getItem(labelsKey)).records).toEqual([kept, added]);
+});
+
+it('does not tune the model from an item that is still being scored', async () => {
+  const tab = createRedditSlopSleuth({ win: window, doc: document, fetchFn: () => new Promise(() => {}) });
+  const root = addComment('PendingUser', AI_TEXT);
+  tab.scanRoot(document);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const entry = entriesOf(tab)[0];
+  expect(entry.ml).toBeNull();
+  // The badge gets its own click handler only after scoring; start() adds the page-wide one.
+  tab.start();
+  root.querySelector('[data-rss-badge]').click();
+  [...document.querySelectorAll('[data-rss-label-item="ai"]')].at(-1).click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(JSON.parse(window.localStorage.getItem(labelsKey)).records).toHaveLength(1);
+  expect(window.localStorage.getItem(modelKey)).toBeNull();
+});
