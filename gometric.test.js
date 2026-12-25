@@ -341,3 +341,16 @@ it('keeps newer text when a conversion is pending', async () => {
     await pending;
     expect(node.nodeValue).toBe('updated');
 });
+
+it.each([
+    ['60 miles per hour', '60 miles per hour [96.56 km/h]'],
+    ['30 miles per gallon', '30 miles per gallon [7.84 L/100km]'],
+    ['10 feet per second', '10 feet per second [3.05 m/s]'],
+    ['100 lb-ft', '100 lb-ft [135.58 N⋅m]'],
+    ['<b>5</b> miles and <b>10</b> lbs', '5 miles [8.05 km] and 10 lbs [4.54 kg]'],
+])('places exactly one conversion per unit in %s', async (html, expected) => {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    await walkDOM(div);
+    expect(div.textContent).toBe(expected);
+});

@@ -800,7 +800,7 @@
   };
 
   // Main transformation function (async - handles both currency and units)
-  const transformText = async (text) => {
+  const transformText = async (text, context = "") => {
     // Early exit if text is too short or already has conversions
     // NOTE: do NOT skip just because the node contains "[...]"; it may contain a partially converted range
     // like "$4,000 [€..]-7,000" or mixed converted/unconverted units.
@@ -809,7 +809,7 @@
     }
 
     // Apply currency conversion first
-    text = await transformCurrency(text);
+    text = context + await transformCurrency(text);
 
     // Collect all matches first, then apply replacements in reverse order
     const replacements = [];
@@ -891,13 +891,16 @@
       }
     });
 
-    // Apply all replacements in reverse order to maintain indices
-    replacements.sort((a, b) => b.index - a.index);
-    for (const {index, length, replacement} of replacements) {
-      text = text.slice(0, index) + replacement + text.slice(index + length);
+    // A compound unit (miles per hour) wins over a shorter match (miles).
+    replacements.sort((a, b) => a.index - b.index || b.length - a.length);
+    let end = 0;
+    let result = "";
+    for (const { index, length, replacement } of replacements) {
+      if (index < end || index + length <= context.length) continue;
+      result += text.slice(end, index) + replacement;
+      end = index + length;
     }
-
-    return text;
+    return (result + text.slice(end)).slice(context.length);
   };
 
   // Cache the unit check regex for performance
@@ -928,7 +931,6 @@
 
   // Track processed nodes to avoid reprocessing
   const processedNodes = new WeakSet();
-  const processedParents = new WeakSet();
 
   // Observer callbacks can start inside an editor, bypassing its root.
   const inEditor = node => node.parentElement?.closest('textarea, [contenteditable]') ||
@@ -952,49 +954,20 @@
     // Mark as processed
     processedNodes.add(node);
 
-    // If this node contains a unit, try parent context for HTML split patterns
-    // BUT with strict performance limits
-    if (containsUnit(text) && node.parentElement) {
-      const contextParent = findContextParent(node);
-
-      // Only try parent context if:
-      // 1. We found a valid parent
-      // 2. Parent hasn't been processed yet
-      // 3. Parent text is reasonably sized (< 500 chars to prevent hangs)
-      if (contextParent && !processedParents.has(contextParent)) {
-        const parentText = contextParent.textContent;
-
-        if (parentText.length < 500 && parentText.length > text.length) {
-          processedParents.add(contextParent); // Mark BEFORE processing
-
-          const transformedParent = await transformText(parentText);
-
-          if (!contextParent.contains(node) || contextParent.textContent !== parentText || inEditor(node)) return;
-
-          // Only proceed if a conversion was actually added
-          if (parentText !== transformedParent) {
-            // Extract NEW conversions (those not already in parent)
-            const existingConversions = parentText.match(/\[[^\]]+\]/g) || [];
-            const allConversions = transformedParent.match(/\[[^\]]+\]/g) || [];
-
-            // Find conversions that are new
-            const newConversions = allConversions.slice(existingConversions.length);
-
-            if (newConversions.length > 0 && newConversions.length < 10) { // Max 10 conversions per parent
-              // Insert new conversions after this text node
-              for (const conversion of newConversions) {
-                const conversionNode = document.createTextNode(` ${conversion}`);
-                node.parentNode.insertBefore(conversionNode, node.nextSibling);
-              }
-              return;
-            }
-          }
-        }
-      }
+    // For split markup (<b>5</b> miles), match with the preceding text, but
+    // only write conversions ending in this node. Never flatten the DOM.
+    let context = "";
+    const parent = containsUnit(text) && findContextParent(node);
+    const parentText = parent?.textContent;
+    if (parentText && parentText.length < 500 && parentText.length > original.length) {
+      const range = node.ownerDocument.createRange();
+      range.selectNodeContents(parent);
+      range.setEndBefore(node);
+      context = range.toString();
     }
 
-    // Normal text processing fallback
-    const transformed = await transformText(original);
+    const transformed = await transformText(original, context);
+    if (context && (!parent.contains(node) || parent.textContent !== parentText)) return;
     if (transformed !== original && node.nodeValue === original && !inEditor(node)) {
       node.nodeValue = transformed;
     }
