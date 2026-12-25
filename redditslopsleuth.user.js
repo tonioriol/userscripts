@@ -4245,7 +4245,8 @@
           ? base.ml.pAi
           : prevAgg.meanPAi + (base.ml.pAi - prevAgg.meanPAi) / n1;
       const agg = { n: n1, meanPAi: clamp(mean1, 0, 1) };
-      state.v2UserAgg.set(username, agg);
+      // The entry may have been pruned while its history was loading.
+      if (!entryId || state.entries.has(entryId)) state.v2UserAgg.set(username, agg);
 
       const finalized = await finalizeEntryClassification({
         username,
@@ -4305,6 +4306,7 @@
       const entry = {
         id: entryId,
         username: u,
+        badge,
         element,
         authorEl,
         text,
@@ -4406,7 +4408,37 @@
       return normalize(safeText(container));
     };
 
+    // Reddit re-renders and removes comments. Forget entries whose badge left the page, so a
+    // re-rendered comment is not its own near-duplicate and removed nodes can be freed.
+    const pruneEntries = () => {
+      const users = new Set();
+      for (const [id, entry] of state.entries) {
+        if (entry.badge.isConnected) continue;
+        state.entries.delete(id);
+        state.badgeByUsername.get(entry.username)?.delete(entry.badge);
+        users.add(entry.username);
+      }
+      if (!users.size) return;
+
+      for (const u of users) {
+        state.perUserHistory.delete(u);
+        state.v2UserAgg.delete(u);
+        if (!state.badgeByUsername.get(u)?.size) state.badgeByUsername.delete(u);
+      }
+      for (const { username, text, ml } of state.entries.values()) {
+        if (!users.has(username)) continue;
+        const seen = state.perUserHistory.get(username) || new Map();
+        const norm = normalizeForNearDuplicate(text);
+        seen.set(norm, (seen.get(norm) || 0) + 1);
+        state.perUserHistory.set(username, seen);
+        if (!ml) continue; // Still computing; it adds itself when done.
+        const { n, meanPAi } = state.v2UserAgg.get(username) || { n: 0, meanPAi: 0 };
+        state.v2UserAgg.set(username, { n: n + 1, meanPAi: meanPAi + (ml.pAi - meanPAi) / (n + 1) });
+      }
+    };
+
     const scanRoot = async (root) => {
+      pruneEntries();
       const contentSel = SELECTORS.content.join(", ");
       const hostSel = [
         "shreddit-post",

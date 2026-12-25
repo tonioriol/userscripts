@@ -666,3 +666,30 @@ it('does not tune the model from an item that is still being scored', async () =
   expect(JSON.parse(window.localStorage.getItem(labelsKey)).records).toHaveLength(1);
   expect(window.localStorage.getItem(modelKey)).toBeNull();
 });
+
+it('does not count a re-rendered comment as its own duplicate', async () => {
+  const root = addComment('ScrolledUser', AI_TEXT);
+  await engine.scanRoot(document);
+  root.querySelector('[data-rss-badge]').remove();
+  await engine.scanRoot(document);
+  const entries = entriesOf(engine);
+  expect(entries.at(-1).reasons.bot.join()).not.toMatch(/near-duplicate/);
+  expect(entries.at(-1).ml.userAgg.n).toBe(1);
+});
+
+it('still flags a real duplicate after another copy was re-rendered', async () => {
+  const [first] = [addComment('RepeatUser', AI_TEXT), addComment('RepeatUser', AI_TEXT)];
+  await engine.scanRoot(document);
+  first.querySelector('[data-rss-badge]').remove();
+  await engine.scanRoot(document);
+  expect(entriesOf(engine).at(-1).reasons.bot.join()).toMatch(/near-duplicate/);
+});
+
+it('forgets comments that left the page', async () => {
+  const roots = Array.from({ length: 5 }, (_, i) => addComment(`GoneUser${i}`, 'A short comment.'));
+  await engine.scanRoot(document);
+  roots.forEach(root => root.remove());
+  await engine.scanRoot(document);
+  const { entries, badgeByUsername } = engine.__test._state;
+  expect([entries.size, badgeByUsername.size]).toEqual([0, 0]);
+});
