@@ -321,3 +321,20 @@ describe('GoMetric', () => {
         });
     });
 });
+
+it('leaves prefilled and dynamically inserted editor text alone', async () => {
+    document.body.innerHTML = '<textarea>5 miles</textarea><div contenteditable><span>5 miles</span></div>';
+    await walkDOM(document.body);
+    const editor = document.querySelector('span');
+    const addition = editor.appendChild(document.createTextNode(' 2 feet'));
+    await walkDOM(addition);
+    expect([document.querySelector('textarea').value, editor.textContent]).toEqual(['5 miles', '5 miles 2 feet']);
+});
+
+it('keeps newer text when a conversion is pending', async () => {
+    const node = document.createTextNode('5 miles');
+    const pending = walkDOM(node);
+    node.nodeValue = 'updated';
+    await pending;
+    expect(node.nodeValue).toBe('updated');
+});

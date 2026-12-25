@@ -930,14 +930,19 @@
   const processedNodes = new WeakSet();
   const processedParents = new WeakSet();
 
+  // Observer callbacks can start inside an editor, bypassing its root.
+  const inEditor = node => node.parentElement?.closest('textarea, [contenteditable]') ||
+    node.ownerDocument?.designMode === 'on';
+
   // Process a text node
   const processTextNode = async (node) => {
     // Skip if invalid or already processed
-    if (!node || !node.nodeValue || processedNodes.has(node)) {
+    if (!node || !node.nodeValue || processedNodes.has(node) || inEditor(node)) {
       return;
     }
 
-    const text = node.nodeValue.trim();
+    const original = node.nodeValue;
+    const text = original.trim();
 
     // Skip empty or very short text
     if (text.length < 2) {
@@ -964,6 +969,8 @@
 
           const transformedParent = await transformText(parentText);
 
+          if (!contextParent.contains(node) || contextParent.textContent !== parentText || inEditor(node)) return;
+
           // Only proceed if a conversion was actually added
           if (parentText !== transformedParent) {
             // Extract NEW conversions (those not already in parent)
@@ -987,8 +994,8 @@
     }
 
     // Normal text processing fallback
-    const transformed = await transformText(node.nodeValue);
-    if (transformed !== node.nodeValue) {
+    const transformed = await transformText(original);
+    if (transformed !== original && node.nodeValue === original && !inEditor(node)) {
       node.nodeValue = transformed;
     }
   };
