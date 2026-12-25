@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RedditSlopSleuth
 // @namespace    https://github.com/tonioriol/userscripts
-// @version      0.1.35
+// @version      0.1.36
 // @description  Heuristic bot/AI slop indicator for Reddit with per-user badges and a details side panel.
 // @author       Toni Oriol
 // @run-at       document-idle
@@ -20,7 +20,7 @@
 (() => {
   "use strict";
 
-  const RSS_SCRIPT_VERSION = "0.1.35";
+  const RSS_SCRIPT_VERSION = "0.1.36";
 
   // Minimal startup signal so we can tell if the userscript is running at all.
   // (Kept as console.log so it shows up even when "verbose"/"debug" filters are off.)

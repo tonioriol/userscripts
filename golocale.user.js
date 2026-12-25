@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GoLocale
 // @namespace    https://github.com/tonioriol/userscripts
-// @version      0.8.1
+// @version      0.8.2
 // @description  Automatically redirects URLs to their preferred language equivalents
 // @author       Toni Oriol
 // @match        *://*/*
