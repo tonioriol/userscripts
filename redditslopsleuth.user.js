@@ -1627,36 +1627,19 @@
     const pickSession =
       bTs > aTs || (bTs === aTs && bN > aN);
 
-    const best = pickSession ? fromSession : fromLocal;
-
-    // Best-effort convergence: if sessionStorage is newer, try to copy it into localStorage
-    // so future loads are consistent (ignore failures).
-    if (pickSession) {
-      try {
-        win?.localStorage?.setItem?.(key, JSON.stringify(best));
-      } catch {
-        // Ignore.
-      }
-    }
-
-    return best;
+    // Reading a legacy session must not overwrite data another tab has saved.
+    return pickSession ? fromSession : fromLocal;
   };
 
   const rssSaveJson = (win, key, value) => {
-    const payload = JSON.stringify(value);
-
-    const trySave = (store) => {
-      try {
-        store?.setItem?.(key, payload);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    // Prefer localStorage; fall back to sessionStorage.
-    if (trySave(win?.localStorage)) return true;
-    return trySave(win?.sessionStorage);
+    try {
+      win.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      return false;
+    }
+    // Retire the obsolete fallback only after committing its replacement.
+    try { win.sessionStorage.removeItem(key); } catch { /* session storage disabled */ }
+    return true;
   };
 
   const rssLoadModel = (win) => {
@@ -1833,6 +1816,7 @@
       v2UserLabel: new Map(), // username -> "human" | "ai"
       v2TrainBuffer: [], // last N entries for console export
       v2TrainPersisted: rssLoadTrainDataFresh(win), // persisted across navigations
+      v2TrainPaused: false,
       v2TrainPersistErrorCount: 0,
       v2TrainPersistLastErrorAt: 0,
 
@@ -1934,8 +1918,13 @@
       };
     };
 
-    // Hydrate per-user label priors from stored label records.
-    try {
+    // Serialize the entire read/modify/write across Reddit tabs, not just setItem.
+    const withStorageLock = fn => win.navigator?.locks
+      ? win.navigator.locks.request("rss:v2:storage", fn)
+      : fn();
+
+    const indexUserLabels = () => {
+      state.v2UserLabel.clear();
       const recs = Array.isArray(state.v2Labels?.records)
         ? state.v2Labels.records
         : [];
@@ -1946,16 +1935,39 @@
           r.label === "ai" ? "ai" : r.label === "human" ? "human" : null;
         if (u && label) state.v2UserLabel.set(u, label);
       }
-    } catch {
-      // Ignore.
-    }
+    };
+    indexUserLabels();
 
-    const v2SaveModel = () =>
-      rssSaveJson(win, RSS_V2_MODEL_STORAGE_KEY, state.v2Model);
-    const v2SaveLabels = () =>
-      rssSaveJson(win, RSS_V2_LABELS_STORAGE_KEY, state.v2Labels);
-    const v2SaveModelHistory = () =>
-      rssSaveJson(win, RSS_V2_MODEL_HISTORY_STORAGE_KEY, state.v2ModelHistory);
+    const reloadLearning = () => {
+      state.v2Labels = rssLoadLabels(win);
+      state.v2Model = rssLoadModel(win);
+      state.v2ModelHistory = rssLoadModelHistory(win);
+      indexUserLabels();
+    };
+
+    const saveLabels = labels => {
+      const next = { ...labels, updatedAt: Date.now() };
+      if (!rssSaveJson(win, RSS_V2_LABELS_STORAGE_KEY, next)) {
+        win.alert("RSS: Labels not saved. Free site storage and try again.");
+        return false;
+      }
+      state.v2Labels = next;
+      indexUserLabels();
+      return true;
+    };
+
+    const saveModel = (model, history) => {
+      const next = { ...model, updatedAt: Date.now() };
+      if (!rssSaveJson(win, RSS_V2_MODEL_HISTORY_STORAGE_KEY, history) ||
+          !rssSaveJson(win, RSS_V2_MODEL_STORAGE_KEY, next)) {
+        rssSaveJson(win, RSS_V2_MODEL_HISTORY_STORAGE_KEY, state.v2ModelHistory);
+        win.alert("RSS: Model not saved. Free site storage and try again.");
+        return false;
+      }
+      state.v2Model = next;
+      state.v2ModelHistory = history;
+      return true;
+    };
 
     const v2ApplyUiTheme = () => {
       try {
@@ -1968,24 +1980,6 @@
         // Ignore.
       }
     };
-
-    const v2GetStorageKind = () => {
-      try {
-        // If localStorage is writable, prefer it.
-        const k = "rss:probe";
-        win?.localStorage?.setItem?.(k, "1");
-        win?.localStorage?.removeItem?.(k);
-        return "localStorage";
-      } catch {
-        return "sessionStorage";
-      }
-    };
-
-    const v2SaveTrainData = () =>
-      rssSaveTrainData(
-        win,
-        Array.isArray(state.v2TrainPersisted) ? state.v2TrainPersisted : [],
-      );
 
     const v2ReloadTrainData = () => {
       state.v2TrainPersisted = rssLoadTrainDataFresh(win);
@@ -2010,111 +2004,67 @@
       }
     };
 
-    const v2PushModelSnapshot = () => {
-      try {
-        state.v2ModelHistory = Array.isArray(state.v2ModelHistory)
-          ? state.v2ModelHistory
-          : [];
-        state.v2ModelHistory.push({ ...state.v2Model, ts: Date.now() });
-        if (state.v2ModelHistory.length > 40)
-          state.v2ModelHistory = state.v2ModelHistory.slice(-30);
-        v2SaveModelHistory();
-      } catch {
-        // Ignore.
-      }
+    const replaceModel = model => {
+      const history = [...state.v2ModelHistory, { ...state.v2Model, ts: Date.now() }];
+      return saveModel(model, history.length > 40 ? history.slice(-30) : history);
     };
 
     const v2UndoLastTune = async () => {
-      state.v2ModelHistory = Array.isArray(state.v2ModelHistory)
-        ? state.v2ModelHistory
-        : [];
-      const prev = state.v2ModelHistory.pop();
-      if (!prev) return false;
-      // Strip helper fields that may have been added.
-      const restored = {
-        version: Number(prev.version ?? 1) || 1,
-        kind: "logreg-binary",
-        weights: prev.weights || {},
-        bias: Number(prev.bias ?? 0) || 0,
-        updatedAt: Date.now(),
-      };
-      state.v2Model = restored;
-      v2SaveModel();
-      v2SaveModelHistory();
+      const changed = await withStorageLock(() => {
+        reloadLearning();
+        const prev = state.v2ModelHistory.at(-1);
+        if (!prev) return false;
+        const { ts, ...model } = prev;
+        return saveModel(model, state.v2ModelHistory.slice(0, -1));
+      });
+      if (!changed) return false;
       await refreshAllBadges();
       state.ui?.render?.();
       return true;
     };
 
-    const v2AddLabelRecord = (rec) => {
-      state.v2Labels.records = Array.isArray(state.v2Labels.records)
-        ? state.v2Labels.records
-        : [];
-      state.v2Labels.records.push({ ...rec, ts: Date.now() });
-      // Bound storage.
-      if (state.v2Labels.records.length > 4000) {
-        state.v2Labels.records = state.v2Labels.records.slice(-3000);
+    const v2AddLabelRecord = rec => withStorageLock(() => {
+      reloadLearning();
+      const records = [...state.v2Labels.records, { ...rec, ts: Date.now() }];
+      if (!saveLabels({ ...state.v2Labels, records })) return false;
+      if (rec.kind === "item" && rec.features) {
+        replaceModel(rssTrainStep(state.v2Model, rec.features, rec.label === "ai", {
+          lr: 0.06, l2: 1e-4,
+        }));
+      }
+      return true;
+    });
+
+    const v2RememberTrainRow = row => withStorageLock(() => {
+      if (state.v2TrainPaused) return;
+      v2ReloadTrainData();
+      const saved = state.v2TrainPersisted;
+      const persistRow = rssMakeTrainPersistRow(row);
+      const sig = rssTrainRowSig(persistRow);
+      if (saved.slice(-RSS_V2_TRAIN_PERSIST_DEDUPE_WINDOW).some(r => rssTrainRowSig(r) === sig)) {
+        state.v2Debug.train.deduped += 1;
+        return;
       }
 
-      // Keep an in-memory map of the latest per-user label.
-      if (rec?.kind === "user") {
-        const u = normalizeUsername(rec.username);
-        const label =
-          rec.label === "ai" ? "ai" : rec.label === "human" ? "human" : null;
-        if (u && label) state.v2UserLabel.set(u, label);
-      }
-
-      v2SaveLabels();
-    };
-
-    const v2RememberTrainRow = (row) => {
-      state.v2TrainBuffer.push(row);
-      if (state.v2TrainBuffer.length > 200)
-        state.v2TrainBuffer = state.v2TrainBuffer.slice(-150);
-
-      // Persist across navigations (so you can browse many pages and export later).
-      try {
-        const next = Array.isArray(state.v2TrainPersisted)
-          ? state.v2TrainPersisted
-          : [];
-
-        const persistRow = rssMakeTrainPersistRow(row);
-
-        const sig = rssTrainRowSig(persistRow);
-        const recent = next.slice(-RSS_V2_TRAIN_PERSIST_DEDUPE_WINDOW);
-        if (recent.some((r) => rssTrainRowSig(r) === sig)) {
-          state.v2Debug.train.deduped += 1;
-          return;
-        }
-
-        next.push({ ...persistRow, ts: Date.now() });
-        if (next.length > RSS_V2_TRAIN_PERSIST_MAX) state.v2Debug.train.capped += 1;
-
-        state.v2TrainPersisted =
-          next.length > RSS_V2_TRAIN_PERSIST_MAX
-            ? next.slice(-RSS_V2_TRAIN_PERSIST_MAX)
-            : next;
-
-        const ok = v2SaveTrainData();
-        if (!ok) {
-          state.v2TrainPersistErrorCount += 1;
-          state.v2TrainPersistLastErrorAt = Date.now();
-          state.v2Debug.train.lastSaveOk = false;
-          // Retry once with a smaller window in case we hit storage limits.
-          state.v2TrainPersisted = state.v2TrainPersisted.slice(-120);
-          v2SaveTrainData();
-        } else {
-          state.v2Debug.train.lastSaveOk = true;
-        }
-
-        state.v2Debug.train.added += 1;
-        state.v2Debug.train.lastAddedAt = Date.now();
-        state.v2Debug.train.lastSavedAt = Date.now();
-      } catch {
-        // Ignore quota/private mode.
+      const next = [...saved, { ...persistRow, ts: Date.now() }];
+      const capped = saved.length >= RSS_V2_TRAIN_PERSIST_MAX;
+      if (capped || !rssSaveTrainData(win, next)) {
+        state.v2TrainPaused = true;
+        if (capped) state.v2Debug.train.capped += 1;
+        state.v2TrainPersistErrorCount += 1;
+        state.v2TrainPersistLastErrorAt = Date.now();
         state.v2Debug.train.lastSaveOk = false;
+        win.alert(`RSS: Training collection paused (${capped ? "row limit reached" : "storage unavailable"}). Existing rows kept. Export and verify them before clearing.`);
+        return;
       }
-    };
+      state.v2TrainPersisted = next;
+      state.v2TrainBuffer.push(row);
+      if (state.v2TrainBuffer.length > 200) state.v2TrainBuffer = state.v2TrainBuffer.slice(-150);
+      state.v2Debug.train.lastSaveOk = true;
+      state.v2Debug.train.added += 1;
+      state.v2Debug.train.lastAddedAt = Date.now();
+      state.v2Debug.train.lastSavedAt = Date.now();
+    });
 
     const safeHeaderNumber = (headers, name) => {
       try {
@@ -3241,7 +3191,7 @@
             Train cap: ${RSS_V2_TRAIN_PERSIST_MAX}
           </div>
           <div class="rss-text-sm rss-muted" style="margin-top:4px">
-            Storage: ${v2GetStorageKind()}
+            Storage: localStorage
           </div>
           <div class="rss-text-sm rss-muted" style="margin-top:4px">
             UI theme: ${escapeHtml(uiThemeLabel)}
@@ -3355,23 +3305,7 @@
                 !Array.isArray(parsed.records)
               )
                 return;
-              state.v2Labels = parsed;
-
-              // Rebuild in-memory user priors.
-              state.v2UserLabel.clear();
-              for (const r of parsed.records) {
-                if (r?.kind !== "user") continue;
-                const u = normalizeUsername(r.username);
-                const label =
-                  r.label === "ai"
-                    ? "ai"
-                    : r.label === "human"
-                      ? "human"
-                      : null;
-                if (u && label) state.v2UserLabel.set(u, label);
-              }
-
-              v2SaveLabels();
+              if (!await withStorageLock(() => saveLabels(parsed))) return;
               await refreshAllBadges();
               state.ui?.render?.();
               return;
@@ -3383,15 +3317,15 @@
               if (!parsed.weights || typeof parsed.weights !== "object") return;
 
               // Importing a model should be undoable.
-              v2PushModelSnapshot();
-              state.v2Model = {
-                version: Number(parsed.version ?? 1) || 1,
-                kind: "logreg-binary",
-                weights: parsed.weights,
-                bias: Number(parsed.bias ?? 0) || 0,
-                updatedAt: Date.now(),
-              };
-              v2SaveModel();
+              if (!await withStorageLock(() => {
+                reloadLearning();
+                return replaceModel({
+                  version: Number(parsed.version ?? 1) || 1,
+                  kind: "logreg-binary",
+                  weights: parsed.weights,
+                  bias: Number(parsed.bias ?? 0) || 0,
+                });
+              })) return;
               await refreshAllBadges();
               state.ui?.render?.();
             }
@@ -3412,26 +3346,28 @@
             e.stopPropagation();
             const kind = btn.getAttribute("data-rss-v2-reset");
             if (kind === "model") {
-              state.v2Model = RSS_V2_DEFAULT_MODEL;
-              v2SaveModel();
-              state.v2ModelHistory = [];
-              v2SaveModelHistory();
+              if (!await withStorageLock(() => {
+                reloadLearning();
+                return saveModel(RSS_V2_DEFAULT_MODEL, []);
+              })) return;
               await refreshAllBadges();
               state.ui?.render?.();
               return;
             }
             if (kind === "labels") {
-              state.v2Labels = { version: 1, records: [] };
-              state.v2UserLabel.clear();
-              v2SaveLabels();
+              if (!await withStorageLock(() => saveLabels({ version: 1, records: [] }))) return;
               await refreshAllBadges();
               state.ui?.render?.();
               return;
             }
             if (kind === "train") {
+              if (!await withStorageLock(() => rssSaveTrainData(win, []))) {
+                win.alert("RSS: Could not clear training data.");
+                return;
+              }
               state.v2TrainBuffer = [];
               state.v2TrainPersisted = [];
-              v2SaveTrainData();
+              state.v2TrainPaused = false;
               state.ui?.render?.();
             }
           });
@@ -3667,9 +3603,12 @@
       try {
         win.addEventListener("storage", (e) => {
           const k = e?.key;
-          if (k !== RSS_V2_TRAIN_DATA_STORAGE_KEY && k !== RSS_V2_OPTIONS_STORAGE_KEY)
-            return;
-          if (k === RSS_V2_TRAIN_DATA_STORAGE_KEY) v2ReloadTrainData();
+          if ([RSS_V2_LABELS_STORAGE_KEY, RSS_V2_MODEL_STORAGE_KEY, RSS_V2_MODEL_HISTORY_STORAGE_KEY].includes(k)) {
+            reloadLearning();
+          } else if (k === RSS_V2_TRAIN_DATA_STORAGE_KEY) {
+            v2ReloadTrainData();
+            if (!state.v2TrainPersisted.length) state.v2TrainPaused = false;
+          } else if (k !== RSS_V2_OPTIONS_STORAGE_KEY) return;
           if (k === RSS_V2_OPTIONS_STORAGE_KEY) {
             const s = rssLoadOptions(win);
             const next = s && typeof s === "object" ? s.options || {} : {};
@@ -3827,30 +3766,14 @@
           e.stopPropagation();
           const label = btn.getAttribute("data-rss-label-item");
 
-          // Train step (online fine-tune): update model using this label.
-          if (label === "human" || label === "ai") {
-            const y = label === "ai";
-            v2PushModelSnapshot();
-            state.v2Model = rssTrainStep(
-              state.v2Model,
-              entry.ml?.features || {},
-              y,
-              {
-                lr: 0.06,
-                l2: 1e-4,
-              },
-            );
-            v2SaveModel();
-          }
-
-          v2AddLabelRecord({
+          if (!await v2AddLabelRecord({
             kind: "item",
             label,
             username: entry.username,
             entryId: entry.id,
             text: String(entry.text || ""),
             features: entry.ml?.features || null,
-          });
+          })) return;
 
           // Recompute existing entries under the new model.
           await refreshAllBadges();
@@ -3872,7 +3795,7 @@
           e.preventDefault();
           e.stopPropagation();
           const label = btn.getAttribute("data-rss-label-user");
-          v2AddLabelRecord({ kind: "user", label, username: entry.username });
+          if (!await v2AddLabelRecord({ kind: "user", label, username: entry.username })) return;
 
           // Recompute entries to reflect new user prior.
           await refreshAllBadges();
@@ -4339,7 +4262,7 @@
       });
 
       // Keep a training row buffer for ad-hoc console export.
-      v2RememberTrainRow({
+      await v2RememberTrainRow({
         kind: "rss-train-data",
         url: String(win?.location?.href || ""),
         username,
@@ -4869,6 +4792,7 @@
 
     // Expose limited internals for tests.
     const __test = {
+      v2RememberTrainRow,
       getUserProfile,
       refreshAllBadges,
       _state: state,

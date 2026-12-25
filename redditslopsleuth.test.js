@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { JSDOM } from "jsdom";
 
 import { createRedditSlopSleuth } from "./redditslopsleuth.user.js";
@@ -466,4 +466,75 @@ describe("RedditSlopSleuth", () => {
       expect(hover.nextElementSibling).toBe(badge);
     });
   });
+});
+
+const trainingKey = 'rss:v2:train-data';
+const labelsKey = 'rss:v2:labels';
+const modelKey = 'rss:v2:model';
+const newEngine = () => createRedditSlopSleuth({ win: window, doc: document, fetchFn: async () => ({ status: 404, ok: false }) });
+
+it.each([1000, 5000])('preserves %i collected rows and warns once instead of discarding them', async count => {
+  const records = Array.from({ length: count }, (_, i) => ({ text: String(i) }));
+  const saved = JSON.stringify({ records });
+  window.localStorage.setItem(trainingKey, saved);
+  if (count === 1000) {
+    const write = window.Storage.prototype.setItem;
+    window.Storage.prototype.setItem = function (key, value) {
+      if (value.length > saved.length) throw new window.DOMException('Full', 'QuotaExceededError');
+      write.call(this, key, value);
+    };
+  }
+  window.alert = vi.fn();
+  const collector = newEngine();
+  for (const text of ['new', 'next']) await collector.__test.v2RememberTrainRow({ text });
+  expect(JSON.parse(window.localStorage.getItem(trainingKey)).records.length).toBe(count);
+  expect(window.localStorage.getItem(trainingKey) === saved).toBe(true);
+  expect(collector.__test._state.v2TrainPersisted.length).toBe(count);
+  expect(window.alert).toHaveBeenCalledTimes(1);
+});
+
+async function openItem(tab, author) {
+  const root = document.createElement('div');
+  root.innerHTML = `<div class="comment"><a class="author">${author}</a><div class="md">This is a fairly normal comment by ${author}.</div></div>`;
+  document.body.appendChild(root);
+  await tab.scanRoot(root);
+  root.querySelector('[data-rss-badge]').click();
+  return [...document.querySelectorAll('[data-rss-label-item="ai"]')].at(-1);
+}
+
+it('keeps both labels, training rows and tune snapshots from stale tabs', async () => {
+  const other = newEngine();
+  (await openItem(engine, 'FirstUser')).click();
+  const tuned = JSON.parse(window.localStorage.getItem(modelKey));
+  (await openItem(other, 'SecondUser')).click();
+  expect(JSON.parse(window.localStorage.getItem(labelsKey)).records.map(r => r.username)).toEqual(['FirstUser', 'SecondUser']);
+  expect(JSON.parse(window.localStorage.getItem(trainingKey)).records).toHaveLength(2);
+  const history = JSON.parse(window.localStorage.getItem('rss:v2:modelHistory'));
+  expect(history).toHaveLength(2);
+  expect(history[1].bias).toBe(tuned.bias);
+});
+
+it('warns on a rejected durable label and skips tuning', async () => {
+  const label = await openItem(engine, 'LabelUser');
+  const write = window.Storage.prototype.setItem;
+  window.Storage.prototype.setItem = function (key, value) {
+    if (this === window.localStorage && key === labelsKey) throw new window.DOMException('Full', 'QuotaExceededError');
+    write.call(this, key, value);
+  };
+  window.alert = vi.fn();
+  label.click();
+  expect(window.alert).toHaveBeenCalledWith(expect.stringMatching(/label.*not saved/i));
+  expect(window.localStorage.getItem(modelKey)).toBeNull();
+});
+
+it('does not resurrect session copies after clear and reset', async () => {
+  window.sessionStorage.setItem(labelsKey, JSON.stringify({ records: [{ label: 'ai' }] }));
+  window.sessionStorage.setItem(modelKey, JSON.stringify({ kind: 'logreg-binary', bias: 123, weights: {}, updatedAt: 123 }));
+  const tab = newEngine();
+  await tab.start();
+  document.querySelector('.rss-gear').click();
+  for (const key of ['labels', 'model']) document.querySelector(`[data-rss-v2-reset="${key}"]`).click();
+  const restored = newEngine().__test._state;
+  expect(restored.v2Labels.records).toHaveLength(0);
+  expect(restored.v2Model.bias).toBe(engine.__test._state.v2Model.bias);
 });
